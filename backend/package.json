@@ -58,7 +58,7 @@
     "jszip": "^3.10.2",
     "linkedom": "^0.18.15",
     "mammoth": "^1.13.0",
-    "marked": "17.0.6",
+    "marked": "18.3.0",
     "multer": "^2.5.0",
     "music-metadata": "^12.3.2",
     "nodemailer": "^10.3.1",
