@@ -12,11 +12,8 @@ import { buildImportStagingAssetData } from './importStagingRetention.js';
 import { DOWNTIME_HAVEN_TEMPLATE_TYPE } from '../../../shared/havenMetadata.js';
 
 test('campaign backup export and restore round-trips haven satellite and plugin data', async (t) => {
-  const owner = await prisma.user.findFirst({ select: { id: true } });
-  if (!owner) {
-    t.skip('No user in test database');
-    return;
-  }
+  const owner = await prisma.user.findFirst({ select: { id: true } })
+    ?? await prisma.user.create({ data: { email: `backup-${randomUUID()}@example.test` }, select: { id: true } });
 
   const stamp = randomUUID().slice(0, 8);
   const sourceHandle = `bk-src-${stamp}`;

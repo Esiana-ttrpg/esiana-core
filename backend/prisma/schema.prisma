@@ -538,6 +538,8 @@ model Campaign {
   processingUsage ProcessingUsage[]
   audioUploads AssetUploadSession[]
   transcriptionJobs TranscriptionJob[]
+  backupBaseline CampaignBackupBaseline?
+  backupSnapshotGeneration Int @default(0)
   id               String      @id @default(cuid())
   name             String
   handle           String      @unique
@@ -2562,6 +2564,17 @@ model SessionTranscriptSegment {
   fileEndMs Int?
   revision SessionTranscriptRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
   @@index([revisionId, order])
+}
+
+/// Last successful campaign backup fingerprint index. Candidate uploads do not write this row.
+model CampaignBackupBaseline {
+  campaignId String @id
+  exportId String
+  chainId String
+  exportedAt DateTime
+  snapshotGeneration Int
+  fingerprints Json
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
 }
 
 model AssetUploadSession {

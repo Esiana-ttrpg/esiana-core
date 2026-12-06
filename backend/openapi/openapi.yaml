@@ -2872,6 +2872,7 @@ paths:
                   enum:
                     - session_audio
                     - campaign_backup
+                    - campaign_import
                   default: session_audio
                 recordingId:
                   type: string
@@ -6068,6 +6069,11 @@ paths:
                 uploadId:
                   type: string
                   description: Completed, unexpired campaign_backup session from the shared resumable asset-upload API. Restore consumes this ID once and retires the original asset when its ZIP moves into restore staging. Replaying a claimed or consumed ID returns 409 backup_upload_consumed.
+                uploadIds:
+                  type: array
+                  items:
+                    type: string
+                  description: Completed backup, delta, shard, or bundle uploads. Chain files are inspected, ordered, and reconstructed before the existing importer runs.
           multipart/form-data:
             schema:
               type: object
@@ -6107,6 +6113,118 @@ paths:
           - Authenticated application user or API token
           - Membership in the addressed campaign
           - Campaign settings modification privilege (campaign-scoped; not system administration)
+  /api/campaigns/{campaignHandle}/backup/baseline:
+    get:
+      tags:
+        - Backup
+      summary: Read stored campaign backup baseline
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/campaignHandle"
+      responses:
+        "200":
+          description: Last successful export baseline, or null when none is stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+      x-esiana-authorization:
+        boundary: campaign
+        requires:
+          - Authenticated application user or API token
+          - Membership in the addressed campaign
+          - Campaign settings modification privilege (campaign-scoped; not system administration)
+      description: "Authorization: Authenticated application user or API token; Membership in the addressed campaign; Campaign settings modification privilege (campaign-scoped; not system administration)."
+  /api/campaigns/{campaignHandle}/backup/inspect:
+    post:
+      tags:
+        - Backup
+      summary: Inspect and order uploaded backup chain files
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/campaignHandle"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uploadIds]
+              properties:
+                uploadIds:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: Detected campaign identity and restore order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      x-esiana-authorization:
+        boundary: campaign
+        requires:
+          - Authenticated application user or API token
+          - Membership in the addressed campaign
+          - Campaign settings modification privilege (campaign-scoped; not system administration)
+      description: "Authorization: Authenticated application user or API token; Membership in the addressed campaign; Campaign settings modification privilege (campaign-scoped; not system administration)."
+  /api/campaigns/{campaignHandle}/backup/import-zip:
+    post:
+      tags:
+        - Backup
+      summary: Queue markdown or Kanka ZIP import from a chunked upload
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/campaignHandle"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uploadId]
+              properties:
+                uploadId:
+                  type: string
+      responses:
+        "202":
+          description: Import queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskAccepted"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+      x-esiana-authorization:
+        boundary: campaign
+        requires:
+          - Authenticated application user or API token
+          - Membership in the addressed campaign
+          - Campaign settings modification privilege (campaign-scoped; not system administration)
+      description: "Authorization: Authenticated application user or API token; Membership in the addressed campaign; Campaign settings modification privilege (campaign-scoped; not system administration)."
   /api/import-providers:
     get:
       tags:
@@ -6334,6 +6452,51 @@ paths:
       responses:
         "200":
           description: Successful response
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      description: "Authorization: Authenticated SYSTEM_ADMIN. This disaster-recovery endpoint explicitly overrides campaign content permissions, including private recordings and transcripts. Every request records the actor and backup scope in the system diagnostic log. No campaign membership is required. This exception does not grant access through ordinary content or asset APIs."
+  /api/admin/campaigns/{campaignId}/backup/download/{assetId}:
+    get:
+      tags:
+        - Administration
+      summary: Download a staged administrative backup part
+      operationId: get_api_admin_campaigns_campaignId_backup_download_assetId
+      x-esiana-authorization:
+        boundary: system-administration
+        requires:
+          - Authenticated application user
+          - SYSTEM_ADMIN application role
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: campaignId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Staged backup ZIP or bundle manifest
           content:
             application/octet-stream:
               schema:

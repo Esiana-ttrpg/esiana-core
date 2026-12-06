@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, Calendar, Download, Upload } from 'lucide-react';
-import { downloadCampaignBackup, restoreCampaignBackup } from '@/lib/campaignBackup';
+import {
+  downloadCampaignBackup,
+  fetchCampaignBackupBaseline,
+  restoreCampaignBackup,
+  uploadBackupBaseline,
+} from '@/lib/campaignBackup';
 import { startAsyncCampaignBackup } from '@/lib/notifications';
 import { listFantasyCalendars, type FantasyCalendarRecord } from '@/lib/fantasyCalendarApi';
 import { downloadFantasyCalendarExport } from '@/lib/fantasyCalendarExportApi';
@@ -22,6 +27,7 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [calendarExportBusy, setCalendarExportBusy] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement>(null);
+  const baselineInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [calendarError, setCalendarError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -29,6 +35,10 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
   const [calendars, setCalendars] = useState<FantasyCalendarRecord[]>([]);
   const [calendarsLoading, setCalendarsLoading] = useState(true);
   const [selectedCalendarId, setSelectedCalendarId] = useState('');
+  const [exportMode, setExportMode] = useState<'full' | 'incremental'>('full');
+  const [shardExport, setShardExport] = useState(false);
+  const [storedBaseline, setStoredBaseline] = useState<{ exportId: string; exportedAt: string } | null>(null);
+  const [baselineFile, setBaselineFile] = useState<File | null>(null);
 
   const loadCalendars = useCallback(async () => {
     if (!campaignHandle) return;
@@ -56,15 +66,32 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
     void loadCalendars();
   }, [loadCalendars]);
 
+  useEffect(() => {
+    if (!campaignHandle) return;
+    void fetchCampaignBackupBaseline(campaignHandle)
+      .then((baseline) => setStoredBaseline(baseline))
+      .catch(() => setStoredBaseline(null));
+  }, [campaignHandle, exportMode]);
+
   const selectedCalendar =
     calendars.find((calendar) => calendar.id === selectedCalendarId) ?? null;
+
+  async function resolveBaselineUploadId(): Promise<string | undefined> {
+    if (!baselineFile) return undefined;
+    return uploadBackupBaseline(campaignHandle, baselineFile);
+  }
 
   async function handleAsyncDownload() {
     setAsyncBusy(true);
     setError(null);
     setMessage(null);
     try {
-      await startAsyncCampaignBackup(campaignHandle);
+      const baselineUploadId = exportMode === 'incremental' ? await resolveBaselineUploadId() : undefined;
+      await startAsyncCampaignBackup(campaignHandle, {
+        mode: exportMode,
+        shard: shardExport,
+        baselineUploadId,
+      });
       setMessage(
         'Export started in the background. You will get an in-app notification with a download link when it is ready.',
       );
@@ -77,7 +104,9 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
 
   async function handleDownload() {
     const confirmed = window.confirm(
-      'Download a portable backup of this campaign?\n\nThe ZIP includes wiki pages as Markdown, media files, page relations, map pins, and wiki-linked operational data (downtime havens/projects, plugin settings).',
+      exportMode === 'incremental'
+        ? 'Export changes since the selected backup baseline?\n\nUnchanged pages and assets are omitted. Keep the previous full backup; this delta is not a complete archive by itself.'
+        : 'Download a portable backup of this campaign?\n\nThe ZIP includes wiki pages as Markdown, media files, page relations, map pins, and wiki-linked operational data (downtime havens/projects, plugin settings).',
     );
     if (!confirmed) return;
 
@@ -86,8 +115,17 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
     setMessage(null);
 
     try {
-      await downloadCampaignBackup(campaignHandle);
-      setMessage('Backup download started.');
+      const baselineUploadId = exportMode === 'incremental' ? await resolveBaselineUploadId() : undefined;
+      const result = await downloadCampaignBackup(campaignHandle, {
+        mode: exportMode,
+        shard: shardExport,
+        baselineUploadId,
+      });
+      setMessage(result.downloads?.length
+        ? `Backup download started for ${result.downloads.length} files.`
+        : 'Backup download started.');
+      const baseline = await fetchCampaignBackupBaseline(campaignHandle).catch(() => storedBaseline);
+      setStoredBaseline(baseline);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Campaign backup failed.');
     } finally {
@@ -95,9 +133,9 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
     }
   }
 
-  async function handleRestoreFile(file: File) {
+  async function handleRestoreFiles(files: File[]) {
     const confirmed = window.confirm(
-      'Restore from this backup ZIP?\n\nThis replaces wiki pages, links, tags, downtime/plugin operational data, media bindings, and included recordings/transcripts. Campaign members, session scheduling/attendance, and provider access grants are not restored.\n\nThis cannot be undone.',
+      'Restore from this backup set?\n\nThis replaces wiki pages, links, tags, downtime/plugin operational data, media bindings, and included recordings/transcripts. Campaign members, session scheduling/attendance, and provider access grants are not restored.\n\nChain files are validated before restore starts. A later importer failure can still leave a partial restore.\n\nThis cannot be undone.',
     );
     if (!confirmed) return;
 
@@ -106,11 +144,15 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
     setMessage(null);
 
     try {
-      await restoreCampaignBackup(campaignHandle, file, (percent) => setMessage(`Uploading backup: ${percent}%`));
+      const started = await restoreCampaignBackup(campaignHandle, files, (percent) => setMessage(`Uploading backup: ${percent}%`));
+      const order = started.order?.map((item) => `${item.kind} ${item.exportId}`).join(' → ');
       setMessage(
-        'Restore started in the background. You will get an in-app notification when it completes.',
+        order
+          ? `Detected restore order: ${order}. Restore started in the background. You will get an in-app notification when it completes.`
+          : 'Restore started in the background. You will get an in-app notification when it completes.',
       );
     } catch (err) {
+      setMessage(null);
       setError(err instanceof Error ? err.message : 'Campaign restore failed.');
     } finally {
       setRestoreBusy(false);
@@ -171,19 +213,84 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
           </p>
         )}
 
+        <fieldset className="space-y-3">
+          <legend className="text-sm font-medium text-foreground">Choose how to back up your world</legend>
+          <label className="flex items-start gap-2 text-sm text-foreground">
+            <input
+              type="radio"
+              name="backup-mode"
+              checked={exportMode === 'full'}
+              onChange={() => setExportMode('full')}
+            />
+            <span>
+              <span className="font-medium">Full backup</span>
+              <span className="block text-muted">Export all campaign content and associated assets.</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm text-foreground">
+            <input
+              type="radio"
+              name="backup-mode"
+              checked={exportMode === 'incremental'}
+              onChange={() => setExportMode('incremental')}
+            />
+            <span>
+              <span className="font-medium">Incremental backup</span>
+              <span className="block text-muted">Export changes since an existing backup.</span>
+            </span>
+          </label>
+        </fieldset>
+
+        {exportMode === 'incremental' && (
+          <div className="space-y-2">
+            <p className="text-sm text-foreground">Baseline</p>
+            <p className="text-sm text-muted">
+              {storedBaseline
+                ? `Last successful export ${storedBaseline.exportId} from ${new Date(storedBaseline.exportedAt).toLocaleString()}.`
+                : 'No stored baseline yet. Upload a previous campaign backup or fingerprints file.'}
+            </p>
+            <input
+              ref={baselineInputRef}
+              type="file"
+              accept=".zip,.json,application/zip,application/json"
+              className="hidden"
+              onChange={(event) => setBaselineFile(event.target.files?.[0] ?? null)}
+            />
+            <button
+              type="button"
+              onClick={() => baselineInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-elevated"
+            >
+              Previous campaign backup
+            </button>
+            {baselineFile && (
+              <p className="text-xs text-muted">Candidate baseline: {baselineFile.name}. This file is used for this export only.</p>
+            )}
+          </div>
+        )}
+
+        <label className="flex items-center gap-2 text-sm text-foreground">
+          <input
+            type="checkbox"
+            checked={shardExport}
+            onChange={(event) => setShardExport(event.target.checked)}
+          />
+          Split large archives into smaller files
+        </label>
+
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || (exportMode === 'incremental' && !storedBaseline && !baselineFile)}
             onClick={() => void handleDownload()}
             className="inline-flex items-center gap-2 rounded-lg border border-primary/50 bg-primary/10 px-4 py-2 text-sm font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
           >
             <Download className="h-4 w-4" />
-            {busy ? 'Preparing backup…' : 'Download now'}
+            {busy ? 'Preparing backup…' : exportMode === 'incremental' ? 'Export backup' : 'Download now'}
           </button>
           <button
             type="button"
-            disabled={asyncBusy}
+            disabled={asyncBusy || (exportMode === 'incremental' && !storedBaseline && !baselineFile)}
             onClick={() => void handleAsyncDownload()}
             className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-elevated disabled:opacity-50"
           >
@@ -201,18 +308,20 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
 
         <p className="text-sm text-muted">
           Upload a prior <code className="text-foreground">esiana-campaign-backup-v2</code>{' '}
-          ZIP to replace this campaign&apos;s wiki and wiki-linked operational data. Members,
+          ZIP, or a full backup together with its delta archives, shard parts, and bundle
+          manifests. Esiana inspects the files and restores them in chain order. Members,
           session timeline, and ledger history are not restored.
         </p>
 
         <input
           ref={restoreInputRef}
           type="file"
-          accept=".zip,application/zip"
+          accept=".zip,.json,application/zip,application/json"
+          multiple
           className="hidden"
           onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) void handleRestoreFile(file);
+            const files = Array.from(event.target.files ?? []);
+            if (files.length) void handleRestoreFiles(files);
           }}
         />
 
@@ -223,7 +332,7 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
           className="inline-flex items-center gap-2 rounded-lg border border-amber-700/50 bg-amber-950/30 px-4 py-2 text-sm font-medium text-amber-100 hover:bg-amber-950/50 disabled:opacity-50"
         >
           <Upload className="h-4 w-4" />
-          {restoreBusy ? 'Starting restore…' : 'Upload backup ZIP'}
+          {restoreBusy ? 'Starting restore…' : 'Upload backup files'}
         </button>
       </section>
 

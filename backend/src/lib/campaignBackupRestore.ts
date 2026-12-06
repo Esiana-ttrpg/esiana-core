@@ -758,6 +758,22 @@ export async function processCampaignBackupRestore(
       },
     });
 
+    const fingerprintFile = zip.file('sovereign/fingerprints.json');
+    if (fingerprintFile) {
+      const { parseFingerprintInventory } = await import('./campaignExport/fingerprints.js');
+      const { claimExportSnapshotGeneration, publishCampaignBackupBaseline } = await import('./campaignBackupBaseline.js');
+      const fingerprints = parseFingerprintInventory(JSON.parse(await fingerprintFile.async('string')));
+      const snapshotGeneration = await claimExportSnapshotGeneration(campaignId);
+      await publishCampaignBackupBaseline({
+        campaignId,
+        exportId: fingerprints.exportId,
+        chainId: manifest.chainId ?? fingerprints.exportId,
+        exportedAt: new Date(),
+        snapshotGeneration,
+        fingerprints: { ...fingerprints, campaignId },
+      });
+    }
+
     await notifyImportTaskComplete({
       campaignId,
       taskId: opts?.taskId,

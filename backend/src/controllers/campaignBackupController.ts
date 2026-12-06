@@ -1,15 +1,11 @@
 import fs from 'node:fs/promises';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Response } from 'express';
-import JSZip from 'jszip';
 import type { CampaignScopedRequest } from '../middleware/campaignScope.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
-import { buildSovereignExport } from '../lib/campaignExport/buildSovereignExport.js';
-import { streamCampaignBackupZip } from '../lib/campaignExport/buildCampaignBackupZip.js';
-import { readBackupManifest } from '../lib/stagedBackupZip.js';
 import { authorizeAudioBackup, authorizeCampaignExport } from '../lib/audioCore.js';
 import { CAMPAIGN_BACKUP_FORMAT } from '../lib/campaignExport/types.js';
 import { appendSystemLog } from '../lib/systemLogBuffer.js';
@@ -25,27 +21,31 @@ import {
 } from '../lib/notifications/notificationService.js';
 import { NotificationType } from '../lib/notifications/types.js';
 import { campaignSettingsPath } from '../lib/notifications/deepLinks.js';
-import { enqueueCampaignBackupRestore } from '../lib/importQueue.js';
+import { enqueueCampaignBackupRestore, enqueueCampaignImportZip } from '../lib/importQueue.js';
 import { resolveSafeUploadPath } from '../lib/uploadValidation.js';
+import { runCampaignExportJob } from '../lib/campaignExportJob.js';
+import { readCampaignBackupBaseline } from '../lib/campaignBackupBaseline.js';
+import { inspectBackupChain, reconstructBackupChain } from '../lib/campaignBackupChain.js';
+import { inspectBackupFile } from '../lib/campaignBackupInspect.js';
+import { readBackupManifest } from '../lib/stagedBackupZip.js';
 
-function buildBackupFilename(handle: string): string {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const safeSlug = handle.replace(/[^a-z0-9-]+/gi, '-');
-  return `esiana-campaign-${safeSlug}-${stamp}.zip`;
+function parseExportOptions(source: Record<string, unknown> | undefined) {
+  const mode = source?.mode === 'incremental' ? 'incremental' as const : 'full' as const;
+  const shard = source?.shard === true || source?.shard === 'true' || source?.shard === '1';
+  const baselineUploadId = typeof source?.baselineUploadId === 'string' ? source.baselineUploadId : undefined;
+  return { mode, shard, baselineUploadId };
 }
 
-async function validateBackupZipBuffer(buffer: Buffer): Promise<void> {
-  const zip = await JSZip.loadAsync(buffer);
-  const manifestRaw = await zip.file('manifest.json')?.async('string');
-  if (!manifestRaw) {
-    throw new Error('Backup manifest.json is missing');
+async function resolveUploadPath(campaignId: string, userId: string, uploadId: string): Promise<string> {
+  const upload = await prisma.assetUploadSession.findFirst({
+    where: { id: uploadId, campaignId, userId, purpose: { in: ['campaign_backup', 'campaign_import'] } },
+  });
+  if (!upload || upload.status !== 'complete' || !upload.assetId || upload.expiresAt <= new Date()) {
+    throw new Error('A completed, unexpired backup upload is required');
   }
-  const manifest = JSON.parse(manifestRaw) as { format?: string };
-  if (manifest.format !== CAMPAIGN_BACKUP_FORMAT) {
-    throw new Error(
-      `Unsupported backup format: ${String(manifest.format ?? 'unknown')}`,
-    );
-  }
+  const asset = await prisma.asset.findFirst({ where: { id: upload.assetId, campaignId } });
+  if (!asset) throw new Error('Backup upload asset is missing');
+  return resolveSafeUploadPath(path.basename(asset.url));
 }
 
 async function processAsyncCampaignExport(input: {
@@ -53,47 +53,64 @@ async function processAsyncCampaignExport(input: {
   handle: string;
   userId: string;
   taskId: string;
+  mode: 'full' | 'incremental';
+  shard: boolean;
+  baselineUploadId?: string;
 }): Promise<void> {
-  let filePath: string | undefined;
+  const written: string[] = [];
   try {
     updateBackgroundTask(input.taskId, { status: 'PROCESSING', progress: 10 });
     await authorizeAudioBackup(input.campaignId, input.userId);
-
-    const exportResult = await buildSovereignExport(input.campaignId, 'sovereign');
-    if (!exportResult) {
-      throw new Error('Campaign not found');
-    }
-
-    updateBackgroundTask(input.taskId, { progress: 40 });
-    const filename = buildBackupFilename(input.handle);
-    filePath = path.join(env.uploadsDir, filename);
-    await pipeline(streamCampaignBackupZip(exportResult.files), createWriteStream(filePath));
-
-    const asset = await prisma.asset.create({
-      data: buildImportStagingAssetData({
-        campaignId: input.campaignId,
-        url: `/uploads/${filename}`,
-        type: 'campaign-export-zip',
-      }) as any,
+    const baselinePath = input.baselineUploadId
+      ? await resolveUploadPath(input.campaignId, input.userId, input.baselineUploadId)
+      : undefined;
+    const result = await runCampaignExportJob({
+      campaignId: input.campaignId,
+      handle: input.handle,
+      mode: input.mode,
+      shard: input.shard,
+      baselinePath,
     });
+    written.push(...result.filesWritten);
+    updateBackgroundTask(input.taskId, { progress: 70 });
+
+    const assets = [];
+    for (const filePath of result.filesWritten) {
+      const filename = path.basename(filePath);
+      assets.push(await prisma.asset.create({
+        data: buildImportStagingAssetData({
+          campaignId: input.campaignId,
+          url: `/uploads/${filename}`,
+          type: 'campaign-export-zip',
+        }) as never,
+      }));
+    }
 
     updateBackgroundTask(input.taskId, {
       status: 'COMPLETED',
       progress: 100,
-      metaMerge: { assetId: asset.id, filename },
+      metaMerge: {
+        assetId: assets[0]?.id,
+        filename: result.downloadNames[0],
+        downloads: assets.map((asset, index) => ({
+          assetId: asset.id,
+          filename: result.downloadNames[index],
+        })),
+        exportId: result.exportId,
+      },
     });
 
     notifyUsersFromTemplateAsync({
       userIds: [input.userId],
       type: NotificationType.EXPORT_READY,
-      vars: { campaignName: exportResult.manifest.campaign.name },
-      linkUrl: `/api/campaigns/${input.handle}/backup/download/${asset.id}`,
+      vars: { campaignName: result.campaignName },
+      linkUrl: `/api/campaigns/${input.handle}/backup/download/${assets[0]!.id}`,
       campaignId: input.campaignId,
-      metadata: { assetId: asset.id, filename },
-      expiresAt: asset.expiresAt,
+      metadata: { assetId: assets[0]!.id, filename: result.downloadNames[0], downloads: assets.map((asset, index) => ({ assetId: asset.id, filename: result.downloadNames[index] })) },
+      expiresAt: assets[0]?.expiresAt,
     });
   } catch (error) {
-    if (filePath) await fs.unlink(filePath).catch(() => {});
+    await Promise.all(written.map((filePath) => fs.unlink(filePath).catch(() => {})));
     updateBackgroundTask(input.taskId, {
       status: 'FAILED',
       errorMessage: error instanceof Error ? error.message : 'Export failed',
@@ -125,30 +142,60 @@ export async function downloadCampaignBackup(
 
   try { await authorizeAudioBackup(campaignId, req.user!.id); }
   catch { res.status(403).json({ error: 'campaign_audio_export_forbidden' }); return; }
-  const exportResult = await buildSovereignExport(campaignId, 'sovereign');
-  if (!exportResult) {
-    res.status(404).json({ error: 'Campaign not found' });
-    return;
-  }
 
-  const filename = buildBackupFilename(handle);
-
+  const options = parseExportOptions({ ...(req.query as Record<string, unknown>), ...(req.body as Record<string, unknown> | undefined) });
   appendSystemLog(
     'info',
-    `Campaign sovereign backup started: ${exportResult.manifest.campaign.name} (${campaignId})`,
+    `Campaign sovereign backup started: ${handle} (${campaignId})`,
   );
 
   try {
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    await pipeline(streamCampaignBackupZip(exportResult.files), res);
+    const baselinePath = options.baselineUploadId
+      ? await resolveUploadPath(campaignId, req.user!.id, options.baselineUploadId)
+      : undefined;
+    const result = await runCampaignExportJob({
+      campaignId,
+      handle,
+      mode: options.mode,
+      shard: options.shard,
+      baselinePath,
+    });
+    if (result.filesWritten.length === 1) {
+      const filePath = result.filesWritten[0]!;
+      const filename = path.basename(filePath);
+      const stat = await fs.stat(filePath);
+      res.setHeader('Content-Type', filename.endsWith('.json') ? 'application/json' : 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', String(stat.size));
+      await pipeline(createReadStream(filePath), res);
+      await fs.unlink(filePath).catch(() => {});
+      return;
+    }
+    const assets = [];
+    for (const filePath of result.filesWritten) {
+      assets.push(await prisma.asset.create({
+        data: buildImportStagingAssetData({
+          campaignId,
+          url: `/uploads/${path.basename(filePath)}`,
+          type: 'campaign-export-zip',
+        }) as never,
+      }));
+    }
+    res.json({
+      exportId: result.exportId,
+      downloads: assets.map((asset, index) => ({
+        assetId: asset.id,
+        filename: result.downloadNames[index],
+        url: `/api/campaigns/${handle}/backup/download/${asset.id}`,
+      })),
+    });
   } catch (error) {
     appendSystemLog(
       'error',
       `Campaign sovereign backup failed: ${error instanceof Error ? error.message : 'unknown error'}`,
     );
     if (res.headersSent) res.destroy();
-    else res.status(500).json({ error: 'Unable to generate campaign backup' });
+    else res.status(500).json({ error: error instanceof Error ? error.message : 'Unable to generate campaign backup' });
   }
 }
 
@@ -162,6 +209,7 @@ export async function startAsyncCampaignBackup(
   try { await authorizeAudioBackup(campaignId, userId); }
   catch { res.status(403).json({ error: 'campaign_audio_export_forbidden' }); return; }
 
+  const options = parseExportOptions(req.body as Record<string, unknown> | undefined);
   const task = createBackgroundTask({
     taskName: 'Campaign Export',
     targetCampaign: handle,
@@ -169,7 +217,7 @@ export async function startAsyncCampaignBackup(
     status: 'PENDING',
     progress: 0,
     abortable: false,
-    meta: { campaignId, userId },
+    meta: { campaignId, userId, mode: options.mode, shard: options.shard },
   });
 
   res.status(202).json({ taskId: task.id });
@@ -179,7 +227,49 @@ export async function startAsyncCampaignBackup(
     handle: handle ?? '',
     userId,
     taskId: task.id,
+    ...options,
   });
+}
+
+export async function getCampaignBackupBaseline(
+  req: CampaignScopedRequest,
+  res: Response,
+): Promise<void> {
+  const baseline = await readCampaignBackupBaseline(req.campaign!.campaignId);
+  if (!baseline) {
+    res.json({ baseline: null });
+    return;
+  }
+  res.json({
+    baseline: {
+      exportId: baseline.exportId,
+      chainId: baseline.chainId,
+      exportedAt: baseline.exportedAt.toISOString(),
+      snapshotGeneration: baseline.snapshotGeneration,
+    },
+  });
+}
+
+export async function inspectCampaignBackupUploads(
+  req: CampaignScopedRequest & AuthenticatedRequest,
+  res: Response,
+): Promise<void> {
+  const uploadIds = Array.isArray(req.body?.uploadIds) ? req.body.uploadIds.filter((id: unknown) => typeof id === 'string') : [];
+  if (!uploadIds.length) {
+    res.status(400).json({ error: 'uploadIds are required' });
+    return;
+  }
+  try {
+    const paths = await Promise.all(uploadIds.map((id: string) => resolveUploadPath(req.campaign!.campaignId, req.user!.id, id)));
+    const inspected = await inspectBackupChain(paths);
+    if (inspected.summary.campaignId !== req.campaign!.campaignId) {
+      // Restoring a backup from another campaign into this campaign is the existing migration path.
+      // Chain identity must still be internally consistent, which inspectBackupChain already checks.
+    }
+    res.json(inspected.summary);
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Unable to inspect backup chain' });
+  }
 }
 
 export async function downloadCampaignExportAsset(
@@ -214,12 +304,74 @@ export async function downloadCampaignExportAsset(
 
   try {
     const stat = await fs.stat(filePath);
-    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Type', filename.endsWith('.json') ? 'application/json' : 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Content-Length', String(stat.size));
     await pipeline(createReadStream(filePath), res);
   } catch {
     res.status(404).json({ error: 'Export file missing on server' });
+  }
+}
+
+async function handoffRestoreZip(input: {
+  campaignId: string;
+  handle: string;
+  userId: string;
+  zipPath: string;
+  sourceUploads: Array<{ id: string; assetId: string }>;
+}): Promise<string> {
+  const claimed: string[] = [];
+  try {
+    for (const upload of input.sourceUploads) {
+      const result = await prisma.assetUploadSession.updateMany({
+        where: { id: upload.id, status: 'complete', assetId: upload.assetId },
+        data: { status: 'restoring' },
+      });
+      if (!result.count) throw new Error('Backup upload is already being restored or has been consumed');
+      claimed.push(upload.id);
+    }
+
+    const nextFilename = `campaign-restore-${randomUUID()}.zip`;
+    const nextPath = resolveSafeUploadPath(nextFilename);
+    await fs.rename(input.zipPath, nextPath);
+
+    const asset = await prisma.$transaction(async (tx) => {
+      const created = await tx.asset.create({
+        data: buildImportStagingAssetData({ campaignId: input.campaignId, url: `/uploads/${nextFilename}`, type: 'campaign-backup-zip' }),
+      });
+      for (const upload of input.sourceUploads) {
+        const consumed = await tx.assetUploadSession.updateMany({
+          where: { id: upload.id, status: 'restoring', assetId: upload.assetId },
+          data: { status: 'consumed', assetId: null },
+        });
+        if (!consumed.count) throw new Error('Backup upload changed during restore');
+        await tx.asset.delete({ where: { id: upload.assetId } }).catch(() => {});
+      }
+      return created;
+    });
+
+    const task = createBackgroundTask({
+      taskName: 'Esiana Backup Restore',
+      targetCampaign: input.handle,
+      type: 'AD_HOC',
+      status: 'PENDING',
+      progress: 0,
+      abortable: false,
+      meta: {
+        campaignId: input.campaignId,
+        backupZipAssetId: asset.id,
+        requestedByUserId: input.userId,
+      },
+    });
+    updateBackgroundTask(task.id, { progress: 10, status: 'PENDING' });
+    enqueueCampaignBackupRestore(input.campaignId, task.id);
+    return task.id;
+  } catch (error) {
+    await Promise.all(claimed.map((id) => prisma.assetUploadSession.updateMany({
+      where: { id, status: 'restoring' },
+      data: { status: 'complete' },
+    })));
+    throw error;
   }
 }
 
@@ -229,107 +381,132 @@ export async function restoreCampaignBackup(
 ): Promise<void> {
   const campaignId = req.campaign!.campaignId;
   const handle = req.campaign!.campaignHandle ?? 'campaign';
+  const uploadIds = Array.isArray(req.body?.uploadIds)
+    ? req.body.uploadIds.filter((id: unknown) => typeof id === 'string')
+    : typeof req.body?.uploadId === 'string' ? [req.body.uploadId] : [];
 
-  const files = req.files as { backupZipFile?: Express.Multer.File[] } | undefined;
-  let backupZipFile = Array.isArray(files?.backupZipFile)
-    ? files.backupZipFile[0]
-    : undefined;
-  let sourceUpload: { id: string; assetId: string } | undefined;
-  if (!backupZipFile && typeof req.body?.uploadId === 'string') {
-    const upload = await prisma.assetUploadSession.findFirst({ where: { id: req.body.uploadId, campaignId,
-      userId: req.user!.id, purpose: 'campaign_backup' } });
-    if (upload && ['restoring', 'consumed'].includes(upload.status)) {
-      res.status(409).json({ error: 'Backup upload is already being restored or has been consumed', code: 'backup_upload_consumed' });
-      return;
-    }
-    if (!upload || upload.status !== 'complete' || upload.expiresAt <= new Date()) {
-      res.status(400).json({ error: 'A completed, unexpired backup upload is required' });
-      return;
-    }
-    const asset = upload?.assetId ? await prisma.asset.findFirst({ where: { id: upload.assetId, campaignId, type: 'campaign-backup-zip' } }) : null;
-    if (asset && (!asset.expiresAt || asset.expiresAt > new Date())) {
-      backupZipFile = { filename: path.basename(asset.url) } as Express.Multer.File;
-      sourceUpload = { id: upload.id, assetId: asset.id };
-    }
-  }
-
-  if (!backupZipFile) {
-    res.status(400).json({ error: 'backupZipFile is required' });
-    return;
-  }
-
-  let uploadClaimed = false;
-  let movedPaths: { current: string; next: string } | undefined;
-  let handoffCommitted = false;
   try {
-    if (sourceUpload) {
-      const claimed = await prisma.assetUploadSession.updateMany({ where: { id: sourceUpload.id, status: 'complete', assetId: sourceUpload.assetId },
-        data: { status: 'restoring' } });
-      if (!claimed.count) {
-        res.status(409).json({ error: 'Backup upload is already being restored or has been consumed', code: 'backup_upload_consumed' });
-        return;
+    if (uploadIds.length) {
+      const uploads = [];
+      for (const uploadId of uploadIds) {
+        const upload = await prisma.assetUploadSession.findFirst({
+          where: { id: uploadId, campaignId, userId: req.user!.id, purpose: 'campaign_backup' },
+        });
+        if (upload && ['restoring', 'consumed'].includes(upload.status)) {
+          res.status(409).json({ error: 'Backup upload is already being restored or has been consumed', code: 'backup_upload_consumed' });
+          return;
+        }
+        if (!upload || upload.status !== 'complete' || !upload.assetId || upload.expiresAt <= new Date()) {
+          res.status(400).json({ error: 'A completed, unexpired backup upload is required' });
+          return;
+        }
+        uploads.push({ id: upload.id, assetId: upload.assetId });
       }
-      uploadClaimed = true;
+      const paths = await Promise.all(uploadIds.map((id: string) => resolveUploadPath(campaignId, req.user!.id, id)));
+      if (paths.length === 1) {
+        const inspected = await inspectBackupFile(paths[0]!);
+        if (inspected.kind === 'full') {
+          const manifest = await readBackupManifest(paths[0]!);
+          if (manifest.format !== CAMPAIGN_BACKUP_FORMAT) throw new Error('Unsupported campaign backup format');
+          const taskId = await handoffRestoreZip({
+            campaignId,
+            handle,
+            userId: req.user!.id,
+            zipPath: paths[0]!,
+            sourceUploads: uploads,
+          });
+          appendSystemLog('info', `Campaign backup restore queued: ${handle} (${campaignId})`);
+          res.status(202).json({ taskId });
+          return;
+        }
+      }
+
+      const reconstructed = await reconstructBackupChain(paths);
+      try {
+        const taskId = await handoffRestoreZip({
+          campaignId,
+          handle,
+          userId: req.user!.id,
+          zipPath: reconstructed.zipPath,
+          sourceUploads: uploads,
+        });
+        appendSystemLog('info', `Campaign backup restore queued: ${handle} (${campaignId})`);
+        res.status(202).json({ taskId });
+      } finally {
+        await reconstructed.close();
+      }
+      return;
+    }
+
+    const files = req.files as { backupZipFile?: Express.Multer.File[] } | undefined;
+    const backupZipFile = Array.isArray(files?.backupZipFile) ? files.backupZipFile[0] : undefined;
+    if (!backupZipFile) {
+      res.status(400).json({ error: 'backupZipFile is required' });
+      return;
     }
     const currentPath = resolveSafeUploadPath(backupZipFile.filename);
     const manifest = await readBackupManifest(currentPath);
     if (manifest.format !== CAMPAIGN_BACKUP_FORMAT) throw new Error('Unsupported campaign backup format');
+    const taskId = await handoffRestoreZip({
+      campaignId,
+      handle,
+      userId: req.user!.id,
+      zipPath: currentPath,
+      sourceUploads: [],
+    });
+    appendSystemLog('info', `Campaign backup restore queued: ${handle} (${campaignId})`);
+    res.status(202).json({ taskId });
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'Invalid campaign backup ZIP',
+    });
+  }
+}
 
-    const nextFilename = `campaign-restore-${randomUUID()}.zip`;
+export async function importCampaignMarkdownZip(
+  req: CampaignScopedRequest & AuthenticatedRequest,
+  res: Response,
+): Promise<void> {
+  const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId : '';
+  if (!uploadId) {
+    res.status(400).json({ error: 'uploadId is required' });
+    return;
+  }
+  try {
+    const upload = await prisma.assetUploadSession.findFirst({
+      where: { id: uploadId, campaignId: req.campaign!.campaignId, userId: req.user!.id, purpose: 'campaign_import' },
+    });
+    if (!upload || upload.status !== 'complete' || !upload.assetId) {
+      res.status(400).json({ error: 'A completed import upload is required' });
+      return;
+    }
+    const asset = await prisma.asset.findFirst({ where: { id: upload.assetId, campaignId: req.campaign!.campaignId } });
+    if (!asset) throw new Error('Import upload asset is missing');
+    const currentPath = resolveSafeUploadPath(path.basename(asset.url));
+    const nextFilename = `campaign-${req.campaign!.campaignId}-import.zip`;
     const nextPath = resolveSafeUploadPath(nextFilename);
     await fs.rename(currentPath, nextPath);
-    movedPaths = { current: currentPath, next: nextPath };
-
-    const asset = await prisma.$transaction(async (tx) => {
-      const created = await tx.asset.create({
-        data: buildImportStagingAssetData({ campaignId, url: `/uploads/${nextFilename}`, type: 'campaign-backup-zip' }),
-      });
-      if (sourceUpload) {
-        const consumed = await tx.assetUploadSession.updateMany({ where: { id: sourceUpload.id, status: 'restoring', assetId: sourceUpload.assetId }, data: { status: 'consumed', assetId: null } });
-        if (!consumed.count) throw new Error('Backup upload changed during restore');
-        await tx.asset.delete({ where: { id: sourceUpload.assetId } });
-      }
-      return created;
+    const staged = await prisma.asset.create({
+      data: buildImportStagingAssetData({
+        campaignId: req.campaign!.campaignId,
+        url: `/uploads/${nextFilename}`,
+        type: 'campaign-import-zip',
+      }) as never,
     });
-    handoffCommitted = true;
-
+    await prisma.assetUploadSession.update({ where: { id: upload.id }, data: { status: 'consumed', assetId: null } });
+    await prisma.asset.delete({ where: { id: asset.id } }).catch(() => {});
     const task = createBackgroundTask({
-      taskName: 'Esiana Backup Restore',
-      targetCampaign: handle,
+      taskName: 'Obsidian ZIP Ingestion',
+      targetCampaign: req.campaign!.campaignHandle,
       type: 'AD_HOC',
       status: 'PENDING',
-      progress: 0,
+      progress: 10,
       abortable: false,
-      meta: {
-        campaignId,
-        backupZipAssetId: asset.id,
-        requestedByUserId: req.user!.id,
-      },
+      meta: { campaignId: req.campaign!.campaignId, markdownZipAssetId: staged.id, requestedByUserId: req.user!.id },
     });
-
-    updateBackgroundTask(task.id, { progress: 10, status: 'PENDING' });
-    enqueueCampaignBackupRestore(campaignId, task.id);
-
-    appendSystemLog(
-      'info',
-      `Campaign backup restore queued: ${handle} (${campaignId})`,
-    );
-
+    enqueueCampaignImportZip(req.campaign!.campaignId, task.id);
     res.status(202).json({ taskId: task.id });
   } catch (error) {
-    if (!handoffCommitted) {
-      let recovered = true;
-      if (movedPaths) {
-        recovered = await fs.rename(resolveSafeUploadPath(movedPaths.next), resolveSafeUploadPath(movedPaths.current)).then(() => true, () => false);
-      }
-      if (uploadClaimed && sourceUpload) {
-        await prisma.assetUploadSession.updateMany({ where: { id: sourceUpload.id, status: 'restoring' },
-          data: { status: recovered ? 'complete' : 'failed' } });
-      }
-    }
-    res.status(400).json({
-      error:
-        error instanceof Error ? error.message : 'Invalid campaign backup ZIP',
-    });
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Unable to import ZIP' });
   }
 }

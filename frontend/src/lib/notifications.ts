@@ -146,8 +146,12 @@ export async function cancelOwnershipTransfer(campaignHandle: string): Promise<v
 
 export async function startAsyncCampaignBackup(
   campaignHandle: string,
+  options?: { mode?: 'full' | 'incremental'; shard?: boolean; baselineUploadId?: string },
 ): Promise<{ taskId: string }> {
-  return apiFetch(`/campaigns/${campaignHandle}/backup/async`, { method: 'POST' });
+  return apiFetch(`/campaigns/${campaignHandle}/backup/async`, {
+    method: 'POST',
+    body: JSON.stringify(options ?? {}),
+  });
 }
 
 export async function leaveCampaign(campaignHandle: string): Promise<void> {

@@ -68,6 +68,7 @@ export interface NewCampaignWizardPayload {
     importFormat: 'obsidian' | 'kanka-json' | null;
     markdownZipFile: File | null;
     backupZipFile: File | null;
+    backupChainFiles: File[];
     calendarConfigFile: File | null;
     folderMappings: FolderMapping[];
     sampleDataSeed: string;
@@ -135,6 +136,7 @@ export function createInitialPayload(): NewCampaignWizardPayload {
       importFormat: null,
       markdownZipFile: null,
       backupZipFile: null,
+      backupChainFiles: [],
       calendarConfigFile: null,
       folderMappings: [],
       sampleDataSeed: '',

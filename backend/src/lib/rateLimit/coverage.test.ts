@@ -66,13 +66,18 @@ test('CodeQL-flagged operations include expected policies', () => {
       expect: ['admin', 'expensive'],
     },
     {
+      method: 'GET',
+      pathIncludes: '/api/admin/campaigns/:campaignId/backup/download/:assetId',
+      expect: ['admin', 'expensive'],
+    },
+    {
       method: 'POST',
       pathIncludes: '/wiki/tags/:tagId/icon',
       expect: ['authenticated', 'expensive'],
     },
     {
       method: 'GET',
-      pathIncludes: '/backup/download/:assetId',
+      pathIncludes: '/campaigns/:campaignHandle/backup/download/:assetId',
       expect: ['authenticated', 'expensive'],
     },
     {
