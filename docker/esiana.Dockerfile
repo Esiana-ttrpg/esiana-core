@@ -4,10 +4,10 @@ WORKDIR /app
 # Build the production SQLite driver when a prebuilt binary is unavailable.
 RUN apk add --no-cache python3 make g++
 
-# Node 26 images no longer bundle Corepack; pin pnpm to packageManager.
-RUN npm install -g pnpm@9.15.9
+# Node 26 images no longer bundle Corepack; keep this in sync with packageManager.
+RUN npm install -g pnpm@12.27.0
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY backend/package.json backend/
 COPY frontend/package.json frontend/
 COPY packages/ssrf-guard/package.json packages/ssrf-guard/

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Updated the Node 26 toolchain to pnpm 12.27.0, including Docker and contributor setup.
+
 ### Added
 
 - OPDS 2.0 campaign reading with default-off public and personal catalogs, recruitment listings, and shared page descriptions and lore through HTML and Readium Web Publication manifests.

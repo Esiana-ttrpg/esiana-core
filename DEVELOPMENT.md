@@ -11,7 +11,7 @@ Extended install notes: [../docs/options/installation.md](../docs/options/instal
 ### Requirements
 
 - Node.js ≥ 26
-- pnpm 9 (via Corepack — see `packageManager` in [package.json](./package.json))
+- pnpm 12 (install the `packageManager`-pinned version with `npm install --global pnpm@12.27.0`)
 - PostgreSQL (default) or SQLite for solo dev
 
 ### Quick start
@@ -19,7 +19,7 @@ Extended install notes: [../docs/options/installation.md](../docs/options/instal
 From the `esiana-core` root:
 
 ```bash
-corepack enable
+npm install --global pnpm@12.27.0
 pnpm install
 cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env
