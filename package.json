@@ -4,7 +4,7 @@
   "private": true,
   "description": "Self-hosted, multi-campaign TTRPG manager",
   "license": "AGPL-3.0-only",
-  "packageManager": "pnpm@9.15.9",
+  "packageManager": "pnpm@12.27.0",
   "scripts": {
     "dev:backend": "pnpm --filter backend dev",
     "dev:frontend": "pnpm --filter frontend dev",

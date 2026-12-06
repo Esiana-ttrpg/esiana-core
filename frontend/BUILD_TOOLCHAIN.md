@@ -1,7 +1,7 @@
 # Frontend build toolchain
 
 The frontend uses Vite 8.3.5, `@vitejs/plugin-react` 6.1.2, and Vitest 5.0.5
-with the repository's Node 26 requirement and pnpm 9.15.9. The pnpm lockfile is
+with the repository's Node 26 requirement and pnpm 12.27.0. The pnpm lockfile is
 authoritative; npm lockfiles are ignored. Vite and the React plugin were already
 updated in the committed manifest and lockfile when this migration was reviewed;
 the local installation still contained Vite 6.4.4 and plugin-react 4.7.0.
