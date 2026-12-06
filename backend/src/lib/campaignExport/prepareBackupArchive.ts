@@ -35,32 +35,37 @@ export async function prepareFullBackupArchive(
   exportResult: SovereignExportResult,
 ): Promise<PreparedBackupArchive> {
   const frozen = await freezeExportFiles(exportResult.files);
-  const exportId = exportResult.manifest.exportId ?? randomUUID();
-  const chainId = exportResult.manifest.chainId ?? exportId;
-  const fingerprints = await fingerprintStagedExport(frozen.files, {
-    exportId,
-    campaignId: exportResult.manifest.campaign.id,
-  });
-  const manifest = { ...exportResult.manifest, exportId, chainId, fingerprintsPath: FINGERPRINTS_PATH };
-  const files = replaceOrAdd(
-    replaceOrAdd(frozen.files, {
-      path: 'manifest.json',
-      content: JSON.stringify(manifest, null, 2),
-    }),
-    {
-      path: FINGERPRINTS_PATH,
-      content: JSON.stringify(fingerprints, null, 2),
-    },
-  );
-  return {
-    frozen,
-    files,
-    fingerprints,
-    manifest,
-    exportId,
-    chainId,
-    kind: 'full',
-  };
+  try {
+    const exportId = exportResult.manifest.exportId ?? randomUUID();
+    const chainId = exportResult.manifest.chainId ?? exportId;
+    const fingerprints = await fingerprintStagedExport(frozen.files, {
+      exportId,
+      campaignId: exportResult.manifest.campaign.id,
+    });
+    const manifest = { ...exportResult.manifest, exportId, chainId, fingerprintsPath: FINGERPRINTS_PATH };
+    const files = replaceOrAdd(
+      replaceOrAdd(frozen.files, {
+        path: 'manifest.json',
+        content: JSON.stringify(manifest, null, 2),
+      }),
+      {
+        path: FINGERPRINTS_PATH,
+        content: JSON.stringify(fingerprints, null, 2),
+      },
+    );
+    return {
+      frozen,
+      files,
+      fingerprints,
+      manifest,
+      exportId,
+      chainId,
+      kind: 'full',
+    };
+  } catch (error) {
+    await frozen.close();
+    throw error;
+  }
 }
 
 export async function prepareDeltaBackupArchive(input: {
@@ -70,53 +75,59 @@ export async function prepareDeltaBackupArchive(input: {
   chainId: string;
 }): Promise<PreparedBackupArchive> {
   const frozen = await freezeExportFiles(input.exportResult.files);
-  const exportId = input.exportResult.manifest.exportId ?? randomUUID();
-  const fingerprints = await fingerprintStagedExport(frozen.files, {
-    exportId,
-    campaignId: input.exportResult.manifest.campaign.id,
-  });
+  try {
+    const exportId = input.exportResult.manifest.exportId ?? randomUUID();
+    const fingerprints = await fingerprintStagedExport(frozen.files, {
+      exportId,
+      campaignId: input.exportResult.manifest.campaign.id,
+    });
 
-  const changed = frozen.files.filter((file) => {
-    if (file.path === 'manifest.json') return false;
-    const previous = input.baseline.paths[file.path];
-    return previous !== fingerprints.paths[file.path];
-  });
+    const changed = frozen.files.filter((file) => {
+      if (file.path === 'manifest.json') return false;
+      const previous = input.baseline.paths[file.path];
+      return previous !== fingerprints.paths[file.path];
+    });
 
-  const deleted: CampaignDeltaTombstones['deleted'] = [];
-  for (const [entityKey, digest] of Object.entries(input.baseline.entities)) {
-    if (fingerprints.entities[entityKey] === digest) continue;
-    if (fingerprints.entities[entityKey]) continue;
-    const path = Object.entries(input.baseline.paths).find(([, value]) => value === digest)?.[0];
-    deleted.push({ entityKey, ...(path ? { path } : {}) });
+    const deleted: CampaignDeltaTombstones['deleted'] = [];
+    for (const entityKey of Object.keys(input.baseline.entities)) {
+      const previousPath = input.baseline.entityPaths?.[entityKey];
+      if (!previousPath) continue;
+      const currentPath = fingerprints.entityPaths?.[entityKey];
+      if (currentPath === previousPath) continue;
+      deleted.push({ entityKey, path: previousPath });
+    }
+
+    const deltaManifest: CampaignDeltaManifest = {
+      format: CAMPAIGN_DELTA_FORMAT,
+      exportKind: input.exportResult.manifest.exportKind,
+      exportedAt: input.exportResult.manifest.exportedAt,
+      exportId,
+      parentExportId: input.parentExportId,
+      chainId: input.chainId,
+      fingerprintsPath: FINGERPRINTS_PATH,
+      campaign: input.exportResult.manifest.campaign,
+    };
+
+    const files: SovereignExportFile[] = [
+      { path: 'manifest.json', content: JSON.stringify(deltaManifest, null, 2) },
+      { path: FINGERPRINTS_PATH, content: JSON.stringify(fingerprints, null, 2) },
+      { path: TOMBSTONES_PATH, content: JSON.stringify({ deleted }, null, 2) },
+      ...changed.filter((file) => file.path !== FINGERPRINTS_PATH),
+    ];
+
+    return {
+      frozen,
+      files,
+      fingerprints,
+      manifest: deltaManifest,
+      exportId,
+      chainId: input.chainId,
+      kind: 'delta',
+    };
+  } catch (error) {
+    await frozen.close();
+    throw error;
   }
-
-  const deltaManifest: CampaignDeltaManifest = {
-    format: CAMPAIGN_DELTA_FORMAT,
-    exportKind: input.exportResult.manifest.exportKind,
-    exportedAt: input.exportResult.manifest.exportedAt,
-    exportId,
-    parentExportId: input.parentExportId,
-    chainId: input.chainId,
-    fingerprintsPath: FINGERPRINTS_PATH,
-    campaign: input.exportResult.manifest.campaign,
-  };
-
-  const files: SovereignExportFile[] = [
-    { path: 'manifest.json', content: JSON.stringify(deltaManifest, null, 2) },
-    { path: FINGERPRINTS_PATH, content: JSON.stringify(fingerprints, null, 2) },
-    { path: TOMBSTONES_PATH, content: JSON.stringify({ deleted }, null, 2) },
-    ...changed.filter((file) => file.path !== FINGERPRINTS_PATH),
-  ];
-
-  return {
-    frozen,
-    files,
-    fingerprints,
-    manifest: deltaManifest,
-    exportId,
-    chainId: input.chainId,
-    kind: 'delta',
-  };
 }
 
 export async function readPreparedManifest(files: SovereignExportFile[]): Promise<Record<string, unknown>> {

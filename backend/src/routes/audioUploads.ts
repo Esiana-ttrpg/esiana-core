@@ -84,6 +84,10 @@ audioUploadsRouter.post('/:uploadId/finalize', rateLimitPolicy('expensive'), aud
 audioUploadsRouter.delete('/:uploadId', uploadMutationLimiter, audioHandler(async (req, res) => {
   const row = await load(req);
   assertAudio(!['complete', 'restoring', 'consumed'].includes(row.status), 409, 'upload_already_complete');
-  await prisma.assetUploadSession.update({ where: { id: row.id }, data: { status: 'cancelled' } });
+  const cancelled = await prisma.assetUploadSession.updateMany({
+    where: { id: row.id, status: { notIn: ['complete', 'restoring', 'consumed'] } },
+    data: { status: 'cancelled' },
+  });
+  assertAudio(cancelled.count, 409, 'upload_already_complete');
   await fs.promises.unlink(stagingPath(row.id)).catch(() => {}); res.status(204).end();
 }));

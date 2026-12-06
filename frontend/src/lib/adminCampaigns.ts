@@ -80,7 +80,10 @@ export async function downloadCampaignBackup(
   const url = `${API_BASE}/admin/campaigns/${encodeURIComponent(campaignId)}/backup${query}`;
   if (options?.shard) {
     const res = await fetch(url, { credentials: 'include' });
-    if (!res.ok) throw new Error('Campaign backup failed');
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({})) as { error?: string };
+      throw new Error(body.error ?? 'Campaign backup failed');
+    }
     const payload = (await res.json()) as { downloads?: Array<{ url: string; filename: string }> };
     for (const part of payload.downloads ?? []) {
       const anchor = document.createElement('a');
@@ -93,12 +96,20 @@ export async function downloadCampaignBackup(
     }
     return;
   }
-  const filename = `esiana-campaign-${handle}-${Date.now()}.zip`;
+  const res = await fetch(url, { credentials: 'include' });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({})) as { error?: string };
+    throw new Error(body.error ?? 'Campaign backup failed');
+  }
+  const filename = res.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
+    ?? `esiana-campaign-${handle}-${Date.now()}.zip`;
+  const objectUrl = URL.createObjectURL(await res.blob());
   const anchor = document.createElement('a');
-  anchor.href = url;
+  anchor.href = objectUrl;
   anchor.download = filename;
   anchor.rel = 'noopener';
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
+  URL.revokeObjectURL(objectUrl);
 }

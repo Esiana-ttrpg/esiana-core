@@ -236,6 +236,8 @@ export async function downloadAdminCampaignBackup(
     `Campaign full backup started: ${campaign.name} (${campaign.id})`,
   );
 
+  let outputPaths: string[] = [];
+  const stagedAssetIds: string[] = [];
   try {
     const result = await runCampaignExportJob({
       campaignId,
@@ -244,6 +246,7 @@ export async function downloadAdminCampaignBackup(
       mode: 'full',
       shard,
     });
+    outputPaths = result.filesWritten;
     if (!shard && result.filesWritten.length === 1) {
       const filePath = result.filesWritten[0]!;
       const filename = path.basename(filePath);
@@ -262,9 +265,10 @@ export async function downloadAdminCampaignBackup(
         data: buildImportStagingAssetData({
           campaignId,
           url: `/uploads/${path.basename(filePath)}`,
-          type: 'campaign-export-zip',
+          type: 'admin-campaign-export-zip',
         }) as never,
       }));
+      stagedAssetIds.push(assets.at(-1)!.id);
     }
     res.json({
       exportId: result.exportId,
@@ -275,6 +279,8 @@ export async function downloadAdminCampaignBackup(
       })),
     });
   } catch (err) {
+    await prisma.asset.deleteMany({ where: { id: { in: stagedAssetIds } } }).catch(() => {});
+    await Promise.all(outputPaths.map((filePath) => fs.unlink(filePath).catch(() => {})));
     appendSystemLog(
       'error',
       `Campaign backup stream failed: ${err instanceof Error ? err.message : 'unknown error'}`,
@@ -295,7 +301,7 @@ export async function downloadAdminCampaignExportAsset(
   catch { res.status(403).json({ error: 'System administrator permission is required for administrative backups' }); return; }
 
   const asset = await prisma.asset.findFirst({
-    where: { id: assetId, campaignId, type: 'campaign-export-zip' },
+    where: { id: assetId, campaignId, type: 'admin-campaign-export-zip' },
   });
   if (!asset) {
     res.status(404).json({ error: 'Export not found' });

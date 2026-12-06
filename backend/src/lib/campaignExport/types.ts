@@ -47,6 +47,8 @@ export interface CampaignFingerprintInventory {
   campaignId: string;
   entities: Record<string, string>;
   paths: Record<string, string>;
+  /** Stable entity identity mapped to its exported path. */
+  entityPaths?: Record<string, string>;
 }
 
 export interface CampaignDeltaTombstone {

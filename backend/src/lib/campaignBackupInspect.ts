@@ -13,6 +13,9 @@ import { parseBundleManifest } from './campaignExport/shardBackup.js';
 import { parseFingerprintInventory } from './campaignExport/fingerprints.js';
 import { readBackupManifest } from './stagedBackupZip.js';
 import type { CampaignFingerprintInventory } from './campaignExport/types.js';
+import { hasJsonObjectPrefix } from './campaignBackupJson.js';
+
+const MAX_STANDALONE_METADATA_BYTES = 1024 * 1024;
 
 export type InspectedBackupFile =
   | { kind: 'bundle'; path: string; bundle: CampaignBundleManifest }
@@ -60,10 +63,13 @@ async function readZipJson(filename: string, entryName: string): Promise<unknown
 
 export async function inspectBackupFile(filePath: string): Promise<InspectedBackupFile> {
   const handle = await fs.promises.open(filePath, 'r');
-  const header = Buffer.alloc(8);
-  try { await handle.read(header, 0, 8, 0); } finally { await handle.close(); }
-  const prefix = header.toString('utf8').trimStart();
-  if (prefix.startsWith('{')) {
+  const header = Buffer.alloc(64);
+  try { await handle.read(header, 0, header.length, 0); } finally { await handle.close(); }
+  if (hasJsonObjectPrefix(header)) {
+    const stat = await fs.promises.stat(filePath);
+    if (stat.size > MAX_STANDALONE_METADATA_BYTES) {
+      throw new Error('Backup metadata is too large');
+    }
     const raw = JSON.parse(await fs.promises.readFile(filePath, 'utf8')) as { format?: string };
     if (raw.format === CAMPAIGN_BUNDLE_FORMAT) {
       return { kind: 'bundle', path: filePath, bundle: parseBundleManifest(raw) };
@@ -74,7 +80,17 @@ export async function inspectBackupFile(filePath: string): Promise<InspectedBack
   const names = await listZipNames(filePath);
   if (names.includes(SHARD_HEADER_PATH)) {
     const shard = await readZipJson(filePath, SHARD_HEADER_PATH) as CampaignShardHeader;
-    if (shard.format !== CAMPAIGN_SHARD_FORMAT) throw new Error('Unsupported backup shard format');
+    if (
+      shard.format !== CAMPAIGN_SHARD_FORMAT
+      || typeof shard.exportId !== 'string' || !shard.exportId
+      || typeof shard.campaignId !== 'string' || !shard.campaignId
+      || typeof shard.chainId !== 'string' || !shard.chainId
+      || (shard.kind !== 'full' && shard.kind !== 'delta')
+      || !Number.isInteger(shard.index) || !Number.isInteger(shard.total)
+      || shard.index < 1 || shard.total < 1 || shard.index > shard.total
+    ) {
+      throw new Error('Unsupported or invalid backup shard manifest');
+    }
     const manifest = names.includes('manifest.json')
       ? await readZipJson(filePath, 'manifest.json') as Record<string, unknown>
       : undefined;

@@ -49,6 +49,37 @@ test('older snapshot generation cannot replace a newer stored baseline', async (
   assert.equal(stored?.exportId, 'new-export');
 });
 
+test('concurrent first baseline publications do not reuse an aborted transaction', async (t) => {
+  const owner = await prisma.user.create({
+    data: { email: `baseline-race-${randomUUID()}@example.test` },
+    select: { id: true },
+  });
+  const stamp = randomUUID().slice(0, 8);
+  const campaign = await prisma.campaign.create({
+    data: { name: `Baseline race ${stamp}`, handle: `baseline-race-${stamp}`, campaignOwnerUserId: owner.id },
+  });
+  t.after(async () => {
+    await prisma.campaignBackupBaseline.deleteMany({ where: { campaignId: campaign.id } });
+    await prisma.campaign.delete({ where: { id: campaign.id } });
+    await prisma.user.delete({ where: { id: owner.id } });
+  });
+
+  const results = await Promise.all([
+    publishCampaignBackupBaseline({
+      campaignId: campaign.id, exportId: 'race-old', chainId: 'chain', exportedAt: new Date(),
+      snapshotGeneration: 1,
+      fingerprints: { version: 1, exportId: 'race-old', campaignId: campaign.id, entities: {}, paths: {} },
+    }),
+    publishCampaignBackupBaseline({
+      campaignId: campaign.id, exportId: 'race-new', chainId: 'chain', exportedAt: new Date(),
+      snapshotGeneration: 2,
+      fingerprints: { version: 1, exportId: 'race-new', campaignId: campaign.id, entities: {}, paths: {} },
+    }),
+  ]);
+  assert.ok(results.some(Boolean));
+  assert.equal((await readCampaignBackupBaseline(campaign.id))?.exportId, 'race-new');
+});
+
 test('uploaded fingerprints stay a candidate until a successful export publishes', async (t) => {
   const owner = await prisma.user.create({
     data: { email: `candidate-${randomUUID()}@example.test` },

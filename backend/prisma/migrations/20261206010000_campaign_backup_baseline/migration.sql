@@ -5,6 +5,6 @@ CREATE TABLE "CampaignBackupBaseline" (
   "chainId" TEXT NOT NULL,
   "exportedAt" TIMESTAMP NOT NULL,
   "snapshotGeneration" INTEGER NOT NULL,
-  "fingerprints" TEXT NOT NULL,
+  "fingerprints" JSONB NOT NULL,
   CONSTRAINT "CampaignBackupBaseline_campaignId_fkey" FOREIGN KEY ("campaignId") REFERENCES "Campaign" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );

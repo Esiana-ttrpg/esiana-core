@@ -1134,7 +1134,7 @@ paths:
         - Wiki
       summary: List visible session recordings
       description: >-
-        Requires authenticated campaign membership and the relevant audio capability. Global provider administration does not confer content access. Times are integer milliseconds.
+        Requires authenticated campaign membership. session_audio requires the relevant audio upload capability; campaign_backup and campaign_import require campaign settings modification plus asset-upload permission. Global provider administration does not confer content access. Times are integer milliseconds.
 
 
         External clients authenticate with an ordinary campaign member’s scoped API token. Read operations require campaign:read; mutations require campaign:write. Token scopes never replace campaign membership, session disclosure, operation permissions, storage quotas, or upload ownership.
@@ -6051,7 +6051,7 @@ paths:
         - Backup
       summary: Restore sovereign ZIP into campaign
       description: |-
-        Destructive — replaces wiki, tags, links, plugin data in campaign.
+        Destructive — replaces wiki, tags, links, plugin data in campaign. Supply exactly one of uploadId or uploadIds for completed, unexpired campaign_backup uploads, or use the multipart backupZipFile form.
 
         Authorization: Authenticated application user or API token; Membership in the addressed campaign; Campaign settings modification privilege (campaign-scoped; not system administration).
       security:
@@ -6064,13 +6064,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [uploadId]
               properties:
                 uploadId:
                   type: string
                   description: Completed, unexpired campaign_backup session from the shared resumable asset-upload API. Restore consumes this ID once and retires the original asset when its ZIP moves into restore staging. Replaying a claimed or consumed ID returns 409 backup_upload_consumed.
                 uploadIds:
                   type: array
+                  minItems: 1
                   items:
                     type: string
                   description: Completed backup, delta, shard, or bundle uploads. Chain files are inspected, ordered, and reconstructed before the existing importer runs.
@@ -6205,6 +6205,7 @@ paths:
               properties:
                 uploadId:
                   type: string
+                  description: Completed, unexpired campaign_import upload from the shared resumable asset-upload API.
       responses:
         "202":
           description: Import queued
@@ -6496,9 +6497,13 @@ paths:
             type: string
       responses:
         "200":
-          description: Staged backup ZIP or bundle manifest
+          description: Staged backup ZIP, shard, or JSON bundle manifest
           content:
-            application/octet-stream:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+            application/json:
               schema:
                 type: string
                 format: binary
@@ -6510,6 +6515,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          description: Staged export has expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -8241,9 +8252,13 @@ paths:
             type: string
       responses:
         "200":
-          description: Successful response
+          description: Staged backup ZIP, shard, or JSON bundle manifest
           content:
-            application/octet-stream:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+            application/json:
               schema:
                 type: string
                 format: binary
@@ -8255,6 +8270,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          description: Staged export has expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":

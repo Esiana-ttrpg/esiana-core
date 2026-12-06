@@ -14,6 +14,7 @@ import { readCampaignBackupZip, readZipTextFile } from './campaignExport/buildCa
 import { sha256ExportFile } from './campaignExport/hashBytes.js';
 import { parseFingerprintInventory } from './campaignExport/fingerprints.js';
 import type { SovereignExportResult } from './campaignExport/types.js';
+import { readFrozenText } from './campaignExport/freezeExport.js';
 
 function sampleExport(overrides?: { title?: string; extraPage?: boolean }): SovereignExportResult {
   const title = overrides?.title ?? 'Harbor';
@@ -114,6 +115,66 @@ test('full then delta reconstructs the later campaign archive', async () => {
   }
 });
 
+test('a moved page removes its prior path without relying on its digest', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'esiana-chain-move-'));
+  const first = await prepareFullBackupArchive(sampleExport());
+  const movedSource = sampleExport({ title: 'Harbor' });
+  movedSource.manifest.exportId = 'export-moved';
+  movedSource.files = movedSource.files.map((file) => file.path === 'sovereign/wiki/harbor.md'
+    ? { ...file, path: 'sovereign/wiki/renamed-harbor.md' }
+    : file);
+  const delta = await prepareDeltaBackupArchive({
+    exportResult: movedSource,
+    baseline: first.fingerprints,
+    parentExportId: first.exportId,
+    chainId: first.chainId,
+  });
+  const fullPath = path.join(dir, 'full.zip');
+  const deltaPath = path.join(dir, 'delta.zip');
+  await pipeline(streamCampaignBackupZip(first.files), createWriteStream(fullPath));
+  await pipeline(streamCampaignBackupZip(delta.files), createWriteStream(deltaPath));
+  const reconstructed = await reconstructBackupChain([fullPath, deltaPath]);
+  try {
+    const tombstones = JSON.parse(String(delta.files.find((file) => file.path === 'sovereign/tombstones.json')?.content));
+    assert.deepEqual(tombstones.deleted, [{ entityKey: 'wiki:page-1', path: 'sovereign/wiki/harbor.md' }]);
+    const entries = await readCampaignBackupZip(await fs.readFile(reconstructed.zipPath));
+    assert.equal(readZipTextFile(entries, 'sovereign/wiki/harbor.md'), null);
+    assert.ok(readZipTextFile(entries, 'sovereign/wiki/renamed-harbor.md'));
+  } finally {
+    await reconstructed.close();
+    await first.frozen.close();
+    await delta.frozen.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a changed full-export campaign settings sidecar is included in a delta', async () => {
+  const firstSource = sampleExport();
+  firstSource.manifest.exportKind = 'full';
+  firstSource.files.push({ path: 'esiana/campaign.json', content: JSON.stringify({ campaign: { description: 'First' } }) });
+  const first = await prepareFullBackupArchive(firstSource);
+  const secondSource = sampleExport();
+  secondSource.manifest.exportKind = 'full';
+  secondSource.manifest.exportId = 'export-settings-delta';
+  secondSource.files.push({ path: 'esiana/campaign.json', content: JSON.stringify({ campaign: { description: 'Updated' } }) });
+  const delta = await prepareDeltaBackupArchive({
+    exportResult: secondSource,
+    baseline: first.fingerprints,
+    parentExportId: first.exportId,
+    chainId: first.chainId,
+  });
+  try {
+    assert.equal(await readFrozenText(
+      delta.files.find((file) => file.path === 'esiana/campaign.json')!,
+    ),
+      JSON.stringify({ campaign: { description: 'Updated' } }),
+    );
+  } finally {
+    await first.frozen.close();
+    await delta.frozen.close();
+  }
+});
+
 test('oversized entries become their own shard and bundle checksums match', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'esiana-shard-'));
   const prepared = await prepareFullBackupArchive({
@@ -198,6 +259,40 @@ test('missing shards, mixed campaigns, and a delta without its full backup fail 
     await first.frozen.close();
     await other.frozen.close();
     await delta.frozen.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('shard bundles and chain lineage must match exactly', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'esiana-chain-metadata-'));
+  const prepared = await prepareFullBackupArchive(sampleExport());
+  const bundle = await writeShardBundle({
+    files: prepared.files,
+    outputDir: dir,
+    basename: 'world',
+    exportId: prepared.exportId,
+    campaignId: 'camp-1',
+    chainId: prepared.chainId,
+    kind: 'full',
+    targetBytes: 64,
+  });
+  const extraBundlePath = path.join(dir, 'extra.bundle.json');
+  const mismatchedBundlePath = path.join(dir, 'mismatched.bundle.json');
+  try {
+    const raw = JSON.parse(await fs.readFile(bundle.bundlePath, 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(extraBundlePath, JSON.stringify({ ...raw, exportId: 'unexpected-export' }));
+    await assert.rejects(
+      () => inspectBackupChain([bundle.bundlePath, extraBundlePath, ...bundle.shardPaths]),
+      /bundle metadata/i,
+    );
+
+    await fs.writeFile(mismatchedBundlePath, JSON.stringify({ ...raw, campaignId: 'camp-other' }));
+    await assert.rejects(
+      () => inspectBackupChain([mismatchedBundlePath, ...bundle.shardPaths]),
+      /bundle metadata/i,
+    );
+  } finally {
+    await prepared.frozen.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

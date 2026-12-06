@@ -42,57 +42,33 @@ export async function publishCampaignBackupBaseline(input: {
   snapshotGeneration: number;
   fingerprints: CampaignFingerprintInventory;
 }): Promise<boolean> {
-  return prisma.$transaction(async (tx) => {
-    const current = await tx.campaignBackupBaseline.findUnique({
-      where: { campaignId: input.campaignId },
-      select: { snapshotGeneration: true },
-    });
-    if (current && current.snapshotGeneration >= input.snapshotGeneration) return false;
-
-    if (!current) {
-      try {
-        await tx.campaignBackupBaseline.create({
-          data: {
-            campaignId: input.campaignId,
-            exportId: input.exportId,
-            chainId: input.chainId,
-            exportedAt: input.exportedAt,
-            snapshotGeneration: input.snapshotGeneration,
-            fingerprints: input.fingerprints as object,
-          },
-        });
-        return true;
-      } catch {
-        const raced = await tx.campaignBackupBaseline.updateMany({
-          where: {
-            campaignId: input.campaignId,
-            snapshotGeneration: { lt: input.snapshotGeneration },
-          },
-          data: {
-            exportId: input.exportId,
-            chainId: input.chainId,
-            exportedAt: input.exportedAt,
-            snapshotGeneration: input.snapshotGeneration,
-            fingerprints: input.fingerprints as object,
-          },
-        });
-        return raced.count === 1;
-      }
-    }
-
-    const updated = await tx.campaignBackupBaseline.updateMany({
-      where: {
-        campaignId: input.campaignId,
-        snapshotGeneration: { lt: input.snapshotGeneration },
-      },
-      data: {
-        exportId: input.exportId,
-        chainId: input.chainId,
-        exportedAt: input.exportedAt,
-        snapshotGeneration: input.snapshotGeneration,
-        fingerprints: input.fingerprints as object,
-      },
-    });
-    return updated.count === 1;
+  const data = {
+    exportId: input.exportId,
+    chainId: input.chainId,
+    exportedAt: input.exportedAt,
+    snapshotGeneration: input.snapshotGeneration,
+    fingerprints: input.fingerprints as object,
+  };
+  const updateNewer = () => prisma.campaignBackupBaseline.updateMany({
+    where: {
+      campaignId: input.campaignId,
+      snapshotGeneration: { lt: input.snapshotGeneration },
+    },
+    data,
   });
+
+  const updated = await updateNewer();
+  if (updated.count === 1) return true;
+
+  try {
+    await prisma.campaignBackupBaseline.create({
+      data: { campaignId: input.campaignId, ...data },
+    });
+    return true;
+  } catch {
+    // A competing first publication may have won. This is outside a transaction
+    // so Postgres can safely issue the conditional update after the unique conflict.
+    const raced = await updateNewer();
+    return raced.count === 1;
+  }
 }

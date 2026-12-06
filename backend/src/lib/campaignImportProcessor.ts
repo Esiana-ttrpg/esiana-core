@@ -27,6 +27,7 @@ import { importFromPackBuffer } from './assetImport.js';
 import { parseMarkdownFrontMatter } from './markdownFrontMatter.js';
 import {
   createBackgroundTask,
+  getBackgroundTask,
   updateBackgroundTask,
 } from './taskRegistry.js';
 import { generateHandle } from './handleUtils.js';
@@ -366,6 +367,13 @@ export async function processCampaignImportZip(
           progress: 0,
           abortable: false,
         });
+  const taskMeta = opts?.taskId ? getBackgroundTask(opts.taskId)?.meta : undefined;
+  const importAssetId = typeof taskMeta?.markdownZipAssetId === 'string'
+    ? taskMeta.markdownZipAssetId
+    : undefined;
+  const sourceUpload = taskMeta?.sourceUpload as { id?: unknown; assetId?: unknown } | undefined;
+  const sourceUploadId = typeof sourceUpload?.id === 'string' ? sourceUpload.id : undefined;
+  const sourceAssetId = typeof sourceUpload?.assetId === 'string' ? sourceUpload.assetId : undefined;
 
   try {
     updateBackgroundTask(task.id, { status: 'PROCESSING', progress: 5 });
@@ -386,6 +394,7 @@ export async function processCampaignImportZip(
     const manifest = parseManifestFromCampaignDashboardConfig(campaign.dashboardConfig);
     const importZipAsset = await prisma.asset.findFirst({
       where: {
+        ...(importAssetId ? { id: importAssetId } : {}),
         campaignId,
         type: 'campaign-import-zip',
       },
@@ -1086,7 +1095,24 @@ export async function processCampaignImportZip(
       taskId: opts?.taskId,
       kind: 'import',
     });
+    if (sourceUploadId && sourceAssetId) {
+      const sourceAsset = await prisma.asset.findFirst({ where: { id: sourceAssetId, campaignId } });
+      await prisma.assetUploadSession.updateMany({
+        where: { id: sourceUploadId, status: 'importing', assetId: sourceAssetId },
+        data: { status: 'consumed', assetId: null },
+      });
+      if (sourceAsset) {
+        await prisma.asset.delete({ where: { id: sourceAsset.id } }).catch(() => {});
+        await fs.unlink(path.join(env.uploadsDir, path.basename(sourceAsset.url))).catch(() => {});
+      }
+    }
   } catch (error) {
+    if (sourceUploadId) {
+      await prisma.assetUploadSession.updateMany({
+        where: { id: sourceUploadId, status: 'importing' },
+        data: { status: 'complete' },
+      });
+    }
     updateBackgroundTask(task.id, {
       status: 'FAILED',
       errorMessage: error instanceof Error ? error.message : 'Campaign import failed',

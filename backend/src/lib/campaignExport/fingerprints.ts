@@ -28,6 +28,7 @@ export async function fingerprintStagedExport(
 ): Promise<CampaignFingerprintInventory> {
   const entities: Record<string, string> = {};
   const paths: Record<string, string> = {};
+  const entityPaths: Record<string, string> = {};
   const batchSize = 32;
   const payload = files.filter((file) => file.path !== FINGERPRINTS_PATH && file.path !== 'manifest.json');
 
@@ -41,6 +42,7 @@ export async function fingerprintStagedExport(
     for (const item of hashes) {
       paths[item.path] = item.digest;
       entities[item.key] = item.digest;
+      entityPaths[item.key] = item.path;
     }
   }
 
@@ -50,6 +52,7 @@ export async function fingerprintStagedExport(
     campaignId: input.campaignId,
     entities,
     paths,
+    entityPaths,
   };
 }
 
@@ -60,6 +63,9 @@ export function parseFingerprintInventory(raw: unknown): CampaignFingerprintInve
     throw new Error('Invalid fingerprints sidecar');
   }
   if (!value.entities || typeof value.entities !== 'object' || !value.paths || typeof value.paths !== 'object') {
+    throw new Error('Invalid fingerprints sidecar');
+  }
+  if (value.entityPaths !== undefined && (!value.entityPaths || typeof value.entityPaths !== 'object')) {
     throw new Error('Invalid fingerprints sidecar');
   }
   return value;

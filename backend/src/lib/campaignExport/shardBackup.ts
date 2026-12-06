@@ -69,46 +69,53 @@ export async function writeShardBundle(input: {
   const shardPaths: string[] = [];
   const shards: CampaignBundleManifest['shards'] = [];
 
-  for (const [index, payload] of packed.entries()) {
-    const filename = `${input.basename}.part${String(index + 1).padStart(3, '0')}.zip`;
-    const shardPath = path.join(input.outputDir, filename);
-    const header = {
-      format: CAMPAIGN_SHARD_FORMAT,
+  const bundlePath = path.join(input.outputDir, `${input.basename}.bundle.json`);
+  const outputPaths = [bundlePath];
+  try {
+    for (const [index, payload] of packed.entries()) {
+      const filename = `${input.basename}.part${String(index + 1).padStart(3, '0')}.zip`;
+      const shardPath = path.join(input.outputDir, filename);
+      outputPaths.push(shardPath);
+      const header = {
+        format: CAMPAIGN_SHARD_FORMAT,
+        exportId: input.exportId,
+        campaignId: input.campaignId,
+        chainId: input.chainId,
+        kind: input.kind,
+        index: index + 1,
+        total: packed.length,
+      };
+      await pipeline(
+        streamCampaignBackupZip([
+          { path: SHARD_HEADER_PATH, content: JSON.stringify(header, null, 2) },
+          ...payload,
+        ]),
+        createWriteStream(shardPath),
+      );
+      const stat = await fs.promises.stat(shardPath);
+      shards.push({
+        index: index + 1,
+        filename,
+        sizeBytes: stat.size,
+        sha256: await sha256File(shardPath),
+      });
+      shardPaths.push(shardPath);
+    }
+
+    const bundle: CampaignBundleManifest = {
+      format: CAMPAIGN_BUNDLE_FORMAT,
       exportId: input.exportId,
       campaignId: input.campaignId,
       chainId: input.chainId,
       kind: input.kind,
-      index: index + 1,
-      total: packed.length,
+      shards,
     };
-    await pipeline(
-      streamCampaignBackupZip([
-        { path: SHARD_HEADER_PATH, content: JSON.stringify(header, null, 2) },
-        ...payload,
-      ]),
-      createWriteStream(shardPath),
-    );
-    const stat = await fs.promises.stat(shardPath);
-    shards.push({
-      index: index + 1,
-      filename,
-      sizeBytes: stat.size,
-      sha256: await sha256File(shardPath),
-    });
-    shardPaths.push(shardPath);
+    await fs.promises.writeFile(bundlePath, JSON.stringify(bundle, null, 2));
+    return { bundle, bundlePath, shardPaths };
+  } catch (error) {
+    await Promise.all(outputPaths.map((filePath) => fs.promises.unlink(filePath).catch(() => {})));
+    throw error;
   }
-
-  const bundle: CampaignBundleManifest = {
-    format: CAMPAIGN_BUNDLE_FORMAT,
-    exportId: input.exportId,
-    campaignId: input.campaignId,
-    chainId: input.chainId,
-    kind: input.kind,
-    shards,
-  };
-  const bundlePath = path.join(input.outputDir, `${input.basename}.bundle.json`);
-  await fs.promises.writeFile(bundlePath, JSON.stringify(bundle, null, 2));
-  return { bundle, bundlePath, shardPaths };
 }
 
 export function parseBundleManifest(raw: unknown): CampaignBundleManifest {

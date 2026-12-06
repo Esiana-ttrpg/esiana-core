@@ -79,7 +79,10 @@ test('full then delta restore reproduces the later campaign wiki', async (t) => 
   try {
     await processCampaignBackupRestore(campaign.id);
     const restored = await prisma.wikiPage.findFirst({ where: { id: page.id, campaignId: campaign.id } });
-    assert.equal(restored?.title, 'Revised Draft');
+    assert.ok(restored);
+    assert.equal(restored.title, 'Revised Draft');
+    const blocks = restored.blocks as unknown as Array<{ content: { markdown: string } }>;
+    assert.equal(blocks[0]?.content.markdown, 'Revised');
   } finally {
     await reconstructed.close();
     await full.frozen.close();

@@ -9,6 +9,7 @@ import { sha256File } from './campaignExport/hashBytes.js';
 import { parseFingerprintInventory } from './campaignExport/fingerprints.js';
 import {
   CAMPAIGN_BACKUP_FORMAT,
+  CAMPAIGN_DELTA_FORMAT,
   FINGERPRINTS_PATH,
   TOMBSTONES_PATH,
   type CampaignDeltaTombstones,
@@ -42,6 +43,48 @@ function campaignIdOf(manifest: Record<string, unknown> | undefined): string {
   throw new Error('Backup campaign identity is missing');
 }
 
+function requiredManifestId(manifest: Record<string, unknown>, key: string): string {
+  const value = manifest[key];
+  if (typeof value !== 'string' || !value) throw new Error(`Backup manifest ${key} is missing`);
+  return value;
+}
+
+function assertBundleMatchesShards(
+  bundle: Extract<InspectedBackupFile, { kind: 'bundle' }>['bundle'],
+  shards: Array<Extract<InspectedBackupFile, { kind: 'shard' }>>,
+): void {
+  if (bundle.kind !== 'full' && bundle.kind !== 'delta') {
+    throw new Error('Invalid backup bundle manifest');
+  }
+  if (bundle.shards.length !== shards.length || bundle.shards.length === 0) {
+    throw new Error('Backup bundle metadata does not match uploaded shards');
+  }
+  const expected = new Map<number, typeof bundle.shards[number]>();
+  for (const shard of bundle.shards) {
+    if (
+      !Number.isInteger(shard.index) || shard.index < 1
+      || !shard.filename || !Number.isSafeInteger(shard.sizeBytes) || shard.sizeBytes < 0
+      || !/^[a-f\d]{64}$/i.test(shard.sha256)
+      || expected.has(shard.index)
+    ) {
+      throw new Error('Invalid backup bundle manifest');
+    }
+    expected.set(shard.index, shard);
+  }
+  for (const shard of shards) {
+    if (
+      shard.header.exportId !== bundle.exportId
+      || shard.header.campaignId !== bundle.campaignId
+      || shard.header.chainId !== bundle.chainId
+      || shard.header.kind !== bundle.kind
+      || shard.header.total !== bundle.shards.length
+      || !expected.has(shard.header.index)
+    ) {
+      throw new Error('Backup bundle metadata does not match uploaded shards');
+    }
+  }
+}
+
 async function filesFromStaged(staged: StagedBackupZip): Promise<SovereignExportFile[]> {
   return Object.values(staged.files)
     .filter((entry) => entry.name !== 'shard.json')
@@ -59,16 +102,24 @@ async function materializeLogicalArchive(
     const staged: StagedBackupZip[] = [];
     const files: SovereignExportFile[] = [];
     let manifest: Record<string, unknown> | undefined;
-    for (const shard of ordered) {
-      if (shard.kind !== 'shard') continue;
-      const zip = await stageBackupZip(shard.path);
-      staged.push(zip);
-      files.push(...await filesFromStaged(zip));
-      if (shard.manifest) manifest = shard.manifest;
+    try {
+      for (const shard of ordered) {
+        if (shard.kind !== 'shard') continue;
+        const zip = await stageBackupZip(shard.path);
+        staged.push(zip);
+        files.push(...await filesFromStaged(zip));
+        if (shard.manifest) manifest = shard.manifest;
+      }
+      if (!manifest) throw new Error('Backup manifest.json is missing');
+      if (manifest.format !== CAMPAIGN_BACKUP_FORMAT && manifest.format !== CAMPAIGN_DELTA_FORMAT) {
+        throw new Error('Unsupported backup manifest in shard');
+      }
+      const kind = manifest.format === CAMPAIGN_BACKUP_FORMAT ? 'full' : 'delta';
+      return { files, staged, manifest, kind };
+    } catch (error) {
+      await Promise.all(staged.map((zip) => zip.close()));
+      throw error;
     }
-    if (!manifest) throw new Error('Backup manifest.json is missing');
-    const kind = manifest.format === CAMPAIGN_BACKUP_FORMAT ? 'full' : 'delta';
-    return { files, staged, manifest, kind };
   }
 
   const archive = members.find((item) => item.kind === 'full' || item.kind === 'delta');
@@ -92,12 +143,26 @@ export async function inspectBackupChain(filePaths: string[]): Promise<{
   const bundles = inspected.filter((item) => item.kind === 'bundle');
   const shardFiles = inspected.filter((item) => item.kind === 'shard');
   if (shardFiles.length && !bundles.length) throw new Error('Sharded backups require a bundle manifest');
+  const shardsByExportId = new Map<string, Array<Extract<InspectedBackupFile, { kind: 'shard' }>>>();
+  for (const shard of shardFiles) {
+    const group = shardsByExportId.get(shard.header.exportId) ?? [];
+    group.push(shard);
+    shardsByExportId.set(shard.header.exportId, group);
+  }
+  const bundleByExportId = new Map<string, Extract<InspectedBackupFile, { kind: 'bundle' }>>();
   for (const bundle of bundles) {
-    if (bundle.kind !== 'bundle') continue;
+    if (bundleByExportId.has(bundle.bundle.exportId)) throw new Error('Duplicate backup bundle metadata');
+    bundleByExportId.set(bundle.bundle.exportId, bundle);
+  }
+  if (bundleByExportId.size !== shardsByExportId.size) {
+    throw new Error('Backup bundle metadata does not match uploaded shards');
+  }
+  for (const [exportId, group] of shardsByExportId) {
+    const bundle = bundleByExportId.get(exportId);
+    if (!bundle) throw new Error('Sharded backups require a matching bundle manifest');
+    assertBundleMatchesShards(bundle.bundle, group);
     for (const shard of bundle.bundle.shards) {
-      const found = inspected.find((item) => item.kind === 'shard'
-        && item.header.exportId === bundle.bundle.exportId
-        && item.header.index === shard.index);
+      const found = group.find((item) => item.header.index === shard.index);
       if (!found) throw new Error(`Missing backup shard ${shard.filename}`);
       const digest = await sha256File(found.path);
       const size = (await fs.promises.stat(found.path)).size;
@@ -107,10 +172,10 @@ export async function inspectBackupChain(filePaths: string[]): Promise<{
     }
   }
 
-  const logical: Array<{ manifest: Record<string, unknown>; kind: 'full' | 'delta' }> = [];
+  const logical: Array<{ manifest: Record<string, unknown>; kind: 'full' | 'delta'; shard?: Extract<InspectedBackupFile, { kind: 'shard' }>['header'] }> = [];
   const shards = inspected.filter((item) => item.kind === 'shard');
   if (shards.length) {
-    const groups = new Map<string, InspectedBackupFile[]>();
+    const groups = new Map<string, Array<Extract<InspectedBackupFile, { kind: 'shard' }>>>();
     for (const shard of shards) {
       if (shard.kind !== 'shard') continue;
       const list = groups.get(shard.header.exportId) ?? [];
@@ -118,9 +183,15 @@ export async function inspectBackupChain(filePaths: string[]): Promise<{
       groups.set(shard.header.exportId, list);
     }
     for (const group of groups.values()) {
-      const materialized = await materializeLogicalArchive(group);
-      logical.push({ manifest: materialized.manifest, kind: materialized.kind });
-      await Promise.all(materialized.staged.map((zip) => zip.close()));
+      // Inspection must only read bounded metadata from the ZIP entries. Full
+      // extraction belongs to reconstruction after the chain is accepted.
+      const manifest = group.find((shard) => shard.manifest)?.manifest;
+      if (!manifest) throw new Error('Backup manifest.json is missing from shard set');
+      if (manifest.format !== CAMPAIGN_BACKUP_FORMAT && manifest.format !== CAMPAIGN_DELTA_FORMAT) {
+        throw new Error('Unsupported backup manifest in shard');
+      }
+      const kind = manifest.format === CAMPAIGN_BACKUP_FORMAT ? 'full' : 'delta';
+      logical.push({ manifest, kind, shard: group[0]!.header });
     }
   }
   for (const item of inspected) {
@@ -131,16 +202,38 @@ export async function inspectBackupChain(filePaths: string[]): Promise<{
   const full = logical.filter((item) => item.kind === 'full');
   if (full.length !== 1) throw new Error('Restore requires exactly one full backup in the chain');
   const campaignId = campaignIdOf(full[0]!.manifest);
-  const chainId = String(full[0]!.manifest.chainId ?? full[0]!.manifest.exportId ?? '');
-  if (logical.some((item) => campaignIdOf(item.manifest) !== campaignId)) {
-    throw new Error('Backup chain mixes campaigns');
+  const fullExportId = typeof full[0]!.manifest.exportId === 'string'
+    ? requiredManifestId(full[0]!.manifest, 'exportId')
+    : 'legacy-full';
+  const chainId = typeof full[0]!.manifest.chainId === 'string'
+    ? requiredManifestId(full[0]!.manifest, 'chainId')
+    : fullExportId;
+  const exportIds = new Set<string>();
+  for (const item of logical) {
+    const exportId = item.kind === 'full' && item.manifest.exportId == null
+      ? 'legacy-full'
+      : requiredManifestId(item.manifest, 'exportId');
+    if (exportIds.has(exportId)) throw new Error('Backup chain has duplicate export IDs');
+    exportIds.add(exportId);
+    if (campaignIdOf(item.manifest) !== campaignId) throw new Error('Backup chain mixes campaigns');
+    const itemChainId = item.kind === 'full' && item.manifest.chainId == null
+      ? fullExportId
+      : requiredManifestId(item.manifest, 'chainId');
+    if (itemChainId !== chainId) throw new Error('Backup chain mixes chain IDs');
+    if (item.shard && (
+      item.shard.exportId !== exportId
+      || item.shard.campaignId !== campaignId
+      || item.shard.chainId !== chainId
+      || item.shard.kind !== item.kind
+    )) {
+      throw new Error('Backup shard metadata does not match its archive manifest');
+    }
   }
 
   const byParent = new Map<string, { manifest: Record<string, unknown>; kind: 'full' | 'delta' }>();
   for (const item of logical) {
     if (item.kind !== 'delta') continue;
-    const parent = String(item.manifest.parentExportId ?? '');
-    if (!parent) throw new Error('Delta backup is missing its parent export');
+    const parent = requiredManifestId(item.manifest, 'parentExportId');
     if (byParent.has(parent)) throw new Error('Backup chain has conflicting deltas');
     byParent.set(parent, item);
   }

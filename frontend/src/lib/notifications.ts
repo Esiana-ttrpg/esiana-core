@@ -167,3 +167,21 @@ export function resolveNotificationHref(linkUrl: string | null): string | null {
   }
   return linkUrl;
 }
+
+export function downloadNotificationExportParts(metadata: Record<string, unknown> | null): boolean {
+  const downloads = metadata?.downloads;
+  if (!Array.isArray(downloads) || downloads.length === 0) return false;
+  for (const part of downloads) {
+    if (!part || typeof part !== 'object') continue;
+    const row = part as { url?: unknown; filename?: unknown };
+    if (typeof row.url !== 'string') continue;
+    const anchor = document.createElement('a');
+    anchor.href = resolveNotificationHref(row.url) ?? row.url;
+    if (typeof row.filename === 'string') anchor.download = row.filename;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+  return true;
+}

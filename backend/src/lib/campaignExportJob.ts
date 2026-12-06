@@ -13,7 +13,7 @@ import {
   readCampaignBackupBaseline,
 } from './campaignBackupBaseline.js';
 import { loadCandidateBaseline } from './campaignBackupCandidate.js';
-import type { CampaignBackupExportKind } from './campaignExport/types.js';
+import type { CampaignBackupExportKind, CampaignFingerprintInventory } from './campaignExport/types.js';
 import { env } from '../config/env.js';
 
 export interface CampaignExportJobResult {
@@ -22,6 +22,14 @@ export interface CampaignExportJobResult {
   exportId: string;
   campaignName: string;
   baselinePublished: boolean;
+  pendingBaseline: {
+    campaignId: string;
+    exportId: string;
+    chainId: string;
+    exportedAt: Date;
+    snapshotGeneration: number;
+    fingerprints: CampaignFingerprintInventory;
+  };
 }
 
 function buildBackupBasename(handle: string): string {
@@ -37,6 +45,7 @@ export async function runCampaignExportJob(input: {
   mode?: 'full' | 'incremental';
   shard?: boolean;
   baselinePath?: string;
+  publishBaseline?: boolean;
 }): Promise<CampaignExportJobResult> {
   const exportKind = input.exportKind ?? 'sovereign';
   const mode = input.mode ?? 'full';
@@ -86,18 +95,21 @@ export async function runCampaignExportJob(input: {
       written.push(bundle.bundlePath, ...bundle.shardPaths);
     } else {
       const zipPath = path.join(env.uploadsDir, `${basename}.zip`);
-      await pipeline(streamCampaignBackupZip(prepared.files), createWriteStream(zipPath));
       written.push(zipPath);
+      await pipeline(streamCampaignBackupZip(prepared.files), createWriteStream(zipPath));
     }
 
-    const published = await publishCampaignBackupBaseline({
+    const pendingBaseline = {
       campaignId: input.campaignId,
       exportId: prepared.exportId,
       chainId: prepared.chainId,
       exportedAt: new Date(exportResult.manifest.exportedAt),
       snapshotGeneration,
       fingerprints: prepared.fingerprints,
-    });
+    };
+    const published = input.publishBaseline === false
+      ? false
+      : await publishCampaignBackupBaseline(pendingBaseline);
 
     return {
       filesWritten: written,
@@ -105,6 +117,7 @@ export async function runCampaignExportJob(input: {
       exportId: prepared.exportId,
       campaignName: exportResult.manifest.campaign.name,
       baselinePublished: published,
+      pendingBaseline,
     };
   } catch (error) {
     await Promise.all(written.map((filePath) => fs.promises.unlink(filePath).catch(() => {})));

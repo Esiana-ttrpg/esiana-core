@@ -30,3 +30,32 @@ test('legacy full backups remain inspectable without fingerprints', async () => 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('standalone backup metadata is size-limited before parsing', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'esiana-metadata-'));
+  const filePath = path.join(dir, 'oversized.bundle.json');
+  await fs.writeFile(filePath, `{"format":"esiana-campaign-bundle-v1","padding":"${'x'.repeat(1024 * 1024)}"}`);
+  try {
+    await assert.rejects(() => inspectBackupFile(filePath), /metadata is too large/i);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('JSON fingerprints with leading whitespace are inspected as JSON', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'esiana-fingerprint-'));
+  const filePath = path.join(dir, 'fingerprints.json');
+  await fs.writeFile(filePath, `\n  ${JSON.stringify({
+    version: 1,
+    exportId: 'export-1',
+    campaignId: 'campaign-1',
+    entities: {},
+    paths: {},
+  })}`);
+  try {
+    const inspected = await inspectBackupFile(filePath);
+    assert.equal(inspected.kind, 'fingerprints');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -65,6 +65,8 @@ const delta = await prepareDeltaBackupArchive({
 mark();
 const deltaZip = path.join(dir, 'delta.zip');
 await pipeline(streamCampaignBackupZip(delta.files), createWriteStream(deltaZip));
+mark();
+const deltaMs = performance.now() - deltaStart;
 const shards = await writeShardBundle({
   files: full.files,
   outputDir: dir,
@@ -75,7 +77,6 @@ const shards = await writeShardBundle({
   kind: 'full',
 });
 mark();
-const deltaMs = performance.now() - deltaStart;
 
 const report = {
   profile: 'benchmark-extreme-synthetic',

@@ -13,6 +13,7 @@ import { canUploadSessionAudio } from '../../../shared/campaignPolicy/audioContr
 import type { CampaignContext } from '../types/api.js';
 import { inspectBackupFile, isAcceptedBackupFinalize } from './campaignBackupInspect.js';
 import { idempotentAssetCreation } from './assetIdempotency.js';
+import { hasJsonObjectPrefix } from './campaignBackupJson.js';
 
 export function stagingPath(id: string) {
   assertAudio(/^[a-zA-Z0-9_-]+$/.test(id), 400, 'invalid_upload_id');
@@ -143,13 +144,14 @@ export async function finalizeBackupUpload(id: string) {
   assertAudio(upload.offsetBytes === upload.sizeBytes, 409, 'upload_incomplete');
   const claim = await prisma.assetUploadSession.updateMany({ where: { id, status: 'uploading' }, data: { status: 'finalizing' } });
   assertAudio(claim.count, 409, 'upload_busy');
-  const stagedHeader = Buffer.alloc(1);
-  const stagedHandle = await fs.promises.open(stagingPath(id), 'r');
-  try { await stagedHandle.read(stagedHeader, 0, 1, 0); } finally { await stagedHandle.close(); }
-  const extension = upload.purpose === 'campaign_import' ? 'zip' : (stagedHeader.toString('utf8') === '{' ? 'json' : 'zip');
-  const destination = `campaign-${upload.campaignId}-${upload.purpose === 'campaign_import' ? 'import' : 'backup'}-${randomUUID()}.${extension}`;
-  const destinationPath = path.join(env.uploadsDir, destination);
+  let destinationPath: string | undefined;
   try {
+  const stagedHeader = Buffer.alloc(64);
+    const stagedHandle = await fs.promises.open(stagingPath(id), 'r');
+  try { await stagedHandle.read(stagedHeader, 0, stagedHeader.length, 0); } finally { await stagedHandle.close(); }
+  const extension = upload.purpose === 'campaign_import' ? 'zip' : (hasJsonObjectPrefix(stagedHeader) ? 'json' : 'zip');
+    const destination = `campaign-${upload.campaignId}-${upload.purpose === 'campaign_import' ? 'import' : 'backup'}-${randomUUID()}.${extension}`;
+    destinationPath = path.join(env.uploadsDir, destination);
     if (upload.purpose === 'campaign_import') {
       const inspected = await inspectBackupFile(stagingPath(id)).catch(() => null);
       if (inspected && inspected.kind !== 'full') {
@@ -174,7 +176,7 @@ export async function finalizeBackupUpload(id: string) {
     });
     return { assetId: asset.id };
   } catch (error) {
-    if (fs.existsSync(destinationPath)) await fs.promises.rename(destinationPath, stagingPath(id)).catch(() => {});
+    if (destinationPath && fs.existsSync(destinationPath)) await fs.promises.rename(destinationPath, stagingPath(id)).catch(() => {});
     await prisma.assetUploadSession.updateMany({ where: { id, status: 'finalizing' }, data: { status: 'uploading', pendingStorageUrl: null } });
     throw error;
   }

@@ -4,6 +4,7 @@ export const IMPORT_STAGING_ASSET_TYPES = [
   'campaign-import-zip',
   'campaign-backup-zip',
   'campaign-export-zip',
+  'admin-campaign-export-zip',
 ] as const;
 
 export type ImportStagingAssetType = (typeof IMPORT_STAGING_ASSET_TYPES)[number];

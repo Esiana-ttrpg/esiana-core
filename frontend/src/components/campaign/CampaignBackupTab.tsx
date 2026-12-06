@@ -92,6 +92,10 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
         shard: shardExport,
         baselineUploadId,
       });
+      if (baselineUploadId) {
+        setBaselineFile(null);
+        if (baselineInputRef.current) baselineInputRef.current.value = '';
+      }
       setMessage(
         'Export started in the background. You will get an in-app notification with a download link when it is ready.',
       );
@@ -121,6 +125,10 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
         shard: shardExport,
         baselineUploadId,
       });
+      if (baselineUploadId) {
+        setBaselineFile(null);
+        if (baselineInputRef.current) baselineInputRef.current.value = '';
+      }
       setMessage(result.downloads?.length
         ? `Backup download started for ${result.downloads.length} files.`
         : 'Backup download started.');

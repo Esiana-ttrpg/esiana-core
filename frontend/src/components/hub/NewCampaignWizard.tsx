@@ -634,6 +634,10 @@ export function NewCampaignWizard({
         coverImage: payload.identity.coverImage ?? undefined,
         calendarConfigFile: payload.imports.calendarConfigFile ?? undefined,
       });
+      // Imports are submitted after campaign creation. Keep the created
+      // campaign reachable if an upload or restore request fails.
+      setCreatedCampaign(campaign);
+      setMaxReachedIndex(steps.length - 1);
 
       if (payload.imports.markdownZipFile) {
         await importCampaignZip(campaign.handle, payload.imports.markdownZipFile);
@@ -657,9 +661,6 @@ export function NewCampaignWizard({
         payload.schedulingSkipped,
       );
       setScheduleWarning(scheduleOutcome.ok ? null : scheduleOutcome);
-
-      setCreatedCampaign(campaign);
-      setMaxReachedIndex(steps.length - 1);
     } catch (submitError) {
       const message =
         submitError instanceof Error ? submitError.message : 'Failed to create campaign';
@@ -724,11 +725,18 @@ export function NewCampaignWizard({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {createdCampaign ? (
-            <WizardCreatedPanel
-              campaign={createdCampaign}
-              onDone={handleCreatedDone}
-              scheduleWarning={scheduleWarning}
-            />
+            <>
+              {error && (
+                <p className="mb-4 rounded-lg border border-red-900/50 bg-red-950/40 px-3 py-2 text-sm text-red-300">
+                  {error}
+                </p>
+              )}
+              <WizardCreatedPanel
+                campaign={createdCampaign}
+                onDone={handleCreatedDone}
+                scheduleWarning={scheduleWarning}
+              />
+            </>
           ) : (
             <>
           {error && (
