@@ -848,49 +848,32 @@ export async function processCampaignBackupRestore(
       });
     }
 
-    // The handoff copied the validated archive, so source uploads are no
-    // longer needed once the restore itself has completed successfully.
-    for (const source of sourceUploads) {
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Campaign backup restore failed';
+    try {
+      await Promise.all(sourceUploads.map((source) => prisma.assetUploadSession.updateMany({
+        where: { id: source.id, status: 'restoring', assetId: source.assetId },
+        data: { status: 'complete' },
+      })));
+    } catch (resetError) {
       try {
-        const sourceAsset = await prisma.asset.findFirst({
-          where: { id: source.assetId, campaignId },
-        });
-        await prisma.$transaction(async (tx) => {
-          const consumed = await tx.assetUploadSession.updateMany({
-            where: { id: source.id, status: 'restoring', assetId: source.assetId },
-            data: { status: 'consumed', assetId: null },
-          });
-          if (!consumed.count) throw new Error('Backup upload changed during restore');
-          if (sourceAsset) await tx.asset.delete({ where: { id: sourceAsset.id } });
-        });
-        if (sourceAsset) {
-          await fs.unlink(path.join(env.uploadsDir, path.basename(sourceAsset.url))).catch(() => {});
-        }
-      } catch (cleanupError) {
         updateBackgroundTask(task.id, {
           metaMerge: {
-            sourceCleanupError: cleanupError instanceof Error
-              ? cleanupError.message
-              : 'Unable to consume backup upload',
+            sourceResetError: resetError instanceof Error
+              ? resetError.message
+              : 'Unable to reset backup upload for retry',
           },
         });
+      } catch {
+        // Preserve the original restore error even if task metadata is unavailable.
       }
     }
-  } catch (error) {
-    await Promise.all(sourceUploads.map((source) => prisma.assetUploadSession.updateMany({
-      where: { id: source.id, status: 'restoring', assetId: source.assetId },
-      data: { status: 'complete' },
-    })));
-    updateBackgroundTask(task.id, {
-      status: 'FAILED',
-      errorMessage:
-        error instanceof Error ? error.message : 'Campaign backup restore failed',
-    });
+    updateBackgroundTask(task.id, { status: 'FAILED', errorMessage });
     await notifyImportTaskFailed({
       campaignId,
       taskId: opts?.taskId,
       kind: 'restore',
-      message: error instanceof Error ? error.message : 'Campaign backup restore failed',
+      message: errorMessage,
     });
     throw error;
   } finally { await staged?.close(); }

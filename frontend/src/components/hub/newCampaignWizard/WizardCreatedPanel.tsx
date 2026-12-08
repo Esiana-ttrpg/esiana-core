@@ -12,12 +12,14 @@ interface WizardCreatedPanelProps {
   campaign: CampaignSummary;
   onDone: () => void;
   scheduleWarning?: Extract<WizardScheduleOutcome, { ok: false }> | null;
+  setupPending?: boolean;
 }
 
 export function WizardCreatedPanel({
   campaign,
   onDone,
   scheduleWarning = null,
+  setupPending = false,
 }: WizardCreatedPanelProps) {
   const handle = campaign.handle;
   const isPrivate =
@@ -51,9 +53,14 @@ export function WizardCreatedPanel({
       <div className="flex items-start gap-3">
         <CheckCircle2 className="mt-0.5 size-8 shrink-0 text-emerald-400" />
         <div>
-          <h3 className="text-lg font-semibold text-foreground">Campaign created</h3>
+          <h3 className="text-lg font-semibold text-foreground">
+            {setupPending ? 'Finishing campaign setup' : 'Campaign created'}
+          </h3>
           <p className="mt-1 text-sm text-muted">
-            <span className="font-medium text-foreground">{campaign.name}</span> is ready.
+            <span className="font-medium text-foreground">{campaign.name}</span>{' '}
+            {setupPending
+              ? 'has been created. Importing and setup are still in progress.'
+              : 'is ready.'}
           </p>
         </div>
       </div>
@@ -114,9 +121,10 @@ export function WizardCreatedPanel({
       <button
         type="button"
         onClick={onDone}
-        className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-background hover:bg-primary-hover"
+        disabled={setupPending}
+        className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-background hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
       >
-        Continue
+        {setupPending ? 'Setting up…' : 'Continue'}
       </button>
     </section>
   );

@@ -15,7 +15,11 @@ import { readBackupManifest } from './stagedBackupZip.js';
 import type { CampaignFingerprintInventory } from './campaignExport/types.js';
 import { hasJsonObjectPrefix } from './campaignBackupJson.js';
 
-const MAX_STANDALONE_METADATA_BYTES = 1024 * 1024;
+// A 10,000-page inventory has one or more hashes per page and can legitimately
+// exceed one MiB. Keep the pre-parse guard bounded, while allowing supported
+// incremental baselines to be uploaded as standalone JSON.
+export const MAX_STANDALONE_FINGERPRINT_METADATA_BYTES = 16 * 1024 * 1024;
+export const MAX_STANDALONE_BUNDLE_METADATA_BYTES = 1024 * 1024;
 
 export type InspectedBackupFile =
   | { kind: 'bundle'; path: string; bundle: CampaignBundleManifest }
@@ -67,11 +71,14 @@ export async function inspectBackupFile(filePath: string): Promise<InspectedBack
   try { await handle.read(header, 0, header.length, 0); } finally { await handle.close(); }
   if (hasJsonObjectPrefix(header)) {
     const stat = await fs.promises.stat(filePath);
-    if (stat.size > MAX_STANDALONE_METADATA_BYTES) {
+    if (stat.size > MAX_STANDALONE_FINGERPRINT_METADATA_BYTES) {
       throw new Error('Backup metadata is too large');
     }
     const raw = JSON.parse(await fs.promises.readFile(filePath, 'utf8')) as { format?: string };
     if (raw.format === CAMPAIGN_BUNDLE_FORMAT) {
+      if (stat.size > MAX_STANDALONE_BUNDLE_METADATA_BYTES) {
+        throw new Error('Backup bundle metadata is too large');
+      }
       return { kind: 'bundle', path: filePath, bundle: parseBundleManifest(raw) };
     }
     return { kind: 'fingerprints', path: filePath, inventory: parseFingerprintInventory(raw) };

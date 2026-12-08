@@ -352,6 +352,51 @@ function readManifestCoverAssetId(dashboardConfig: unknown): string | null {
     : null;
 }
 
+function cleanupErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function recordImportSourceCleanupError(taskId: string, error: unknown): void {
+  try {
+    updateBackgroundTask(taskId, {
+      metaMerge: {
+        sourceCleanupError: cleanupErrorMessage(
+          error,
+          'Unable to clean up consumed import upload',
+        ),
+      },
+    });
+  } catch {
+    // Cleanup must never turn an already completed import into a failed task.
+  }
+}
+
+async function consumeImportedSourceUpload(
+  campaignId: string,
+  sourceUploadId: string,
+  sourceAssetId: string,
+): Promise<void> {
+  const sourceAsset = await prisma.asset.findFirst({
+    where: { id: sourceAssetId, campaignId },
+    select: { id: true, url: true },
+  });
+  if (sourceAsset) {
+    try {
+      await fs.unlink(path.join(env.uploadsDir, path.basename(sourceAsset.url)));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  await prisma.$transaction(async (tx) => {
+    const consumed = await tx.assetUploadSession.updateMany({
+      where: { id: sourceUploadId, status: 'importing', assetId: sourceAssetId },
+      data: { status: 'consumed', assetId: null },
+    });
+    if (!consumed.count) throw new Error('Import upload changed during cleanup');
+    if (sourceAsset) await tx.asset.delete({ where: { id: sourceAsset.id } });
+  });
+}
+
 export async function processCampaignImportZip(
   campaignId: string,
   opts?: { taskId?: string },
@@ -367,13 +412,27 @@ export async function processCampaignImportZip(
           progress: 0,
           abortable: false,
         });
-  const taskMeta = opts?.taskId ? getBackgroundTask(opts.taskId)?.meta : undefined;
+  const existingTask = opts?.taskId ? getBackgroundTask(opts.taskId) : undefined;
+  const taskMeta = existingTask?.meta;
   const importAssetId = typeof taskMeta?.markdownZipAssetId === 'string'
     ? taskMeta.markdownZipAssetId
     : undefined;
   const sourceUpload = taskMeta?.sourceUpload as { id?: unknown; assetId?: unknown } | undefined;
   const sourceUploadId = typeof sourceUpload?.id === 'string' ? sourceUpload.id : undefined;
   const sourceAssetId = typeof sourceUpload?.assetId === 'string' ? sourceUpload.assetId : undefined;
+
+  // A completed task may be retried solely to finish source cleanup. Do not
+  // run the import again after its content has already been accepted.
+  if (existingTask?.status === 'COMPLETED') {
+    if (sourceUploadId && sourceAssetId) {
+      try {
+        await consumeImportedSourceUpload(campaignId, sourceUploadId, sourceAssetId);
+      } catch (cleanupError) {
+        recordImportSourceCleanupError(task.id, cleanupError);
+      }
+    }
+    return;
+  }
 
   try {
     updateBackgroundTask(task.id, { status: 'PROCESSING', progress: 5 });
@@ -1096,33 +1155,45 @@ export async function processCampaignImportZip(
       kind: 'import',
     });
     if (sourceUploadId && sourceAssetId) {
-      const sourceAsset = await prisma.asset.findFirst({ where: { id: sourceAssetId, campaignId } });
-      await prisma.assetUploadSession.updateMany({
-        where: { id: sourceUploadId, status: 'importing', assetId: sourceAssetId },
-        data: { status: 'consumed', assetId: null },
-      });
-      if (sourceAsset) {
-        await prisma.asset.delete({ where: { id: sourceAsset.id } }).catch(() => {});
-        await fs.unlink(path.join(env.uploadsDir, path.basename(sourceAsset.url))).catch(() => {});
+      try {
+        await consumeImportedSourceUpload(campaignId, sourceUploadId, sourceAssetId);
+      } catch (cleanupError) {
+        recordImportSourceCleanupError(task.id, cleanupError);
       }
     }
   } catch (error) {
+    const errorMessage = cleanupErrorMessage(error, 'Campaign import failed');
     if (sourceUploadId) {
-      await prisma.assetUploadSession.updateMany({
-        where: { id: sourceUploadId, status: 'importing' },
-        data: { status: 'complete' },
-      });
+      try {
+        await prisma.assetUploadSession.updateMany({
+          where: { id: sourceUploadId, status: 'importing' },
+          data: { status: 'complete' },
+        });
+      } catch (resetError) {
+        try {
+          updateBackgroundTask(task.id, {
+            metaMerge: {
+              sourceResetError: cleanupErrorMessage(
+                resetError,
+                'Unable to reset import upload for retry',
+              ),
+            },
+          });
+        } catch {
+          // Preserve the original import error if task metadata is unavailable.
+        }
+      }
     }
     updateBackgroundTask(task.id, {
       status: 'FAILED',
-      errorMessage: error instanceof Error ? error.message : 'Campaign import failed',
+      errorMessage,
     });
     const { notifyImportTaskFailed } = await import('./notifications/importTaskNotifications.js');
     await notifyImportTaskFailed({
       campaignId,
       taskId: opts?.taskId,
       kind: 'import',
-      message: error instanceof Error ? error.message : 'Campaign import failed',
+      message: errorMessage,
     });
     throw error;
   }

@@ -7,6 +7,7 @@ import {
   listTaskFailures,
   listTaskHistoryPage,
   resetTaskRegistryForTests,
+  restoreBackgroundTask,
   updateBackgroundTask,
 } from './taskRegistry.js';
 
@@ -78,5 +79,21 @@ describe('taskRegistry', () => {
 
     const page2 = listTaskHistoryPage({ page: 2, limit: 25 });
     assert.equal(page2.runs.length, 5);
+  });
+
+  it('rehydrates a durable task with its original ID', () => {
+    const restored = restoreBackgroundTask({
+      id: 'durable-archive-task',
+      taskName: 'Esiana Backup Restore',
+      targetCampaign: 'campaign-1',
+      type: 'AD_HOC',
+      status: 'PENDING',
+      progress: 10,
+      meta: { backupZipAssetId: 'staged-asset-1' },
+    });
+
+    assert.equal(restored.id, 'durable-archive-task');
+    assert.equal(restored.progress, 10);
+    assert.equal(listActiveTasks()[0]?.id, restored.id);
   });
 });

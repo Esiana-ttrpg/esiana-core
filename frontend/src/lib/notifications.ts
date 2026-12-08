@@ -171,10 +171,11 @@ export function resolveNotificationHref(linkUrl: string | null): string | null {
 export function downloadNotificationExportParts(metadata: Record<string, unknown> | null): boolean {
   const downloads = metadata?.downloads;
   if (!Array.isArray(downloads) || downloads.length === 0) return false;
+  let clicked = false;
   for (const part of downloads) {
     if (!part || typeof part !== 'object') continue;
     const row = part as { url?: unknown; filename?: unknown };
-    if (typeof row.url !== 'string') continue;
+    if (typeof row.url !== 'string' || row.url.length === 0) continue;
     const anchor = document.createElement('a');
     anchor.href = resolveNotificationHref(row.url) ?? row.url;
     if (typeof row.filename === 'string') anchor.download = row.filename;
@@ -182,6 +183,7 @@ export function downloadNotificationExportParts(metadata: Record<string, unknown
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
+    clicked = true;
   }
-  return true;
+  return clicked;
 }

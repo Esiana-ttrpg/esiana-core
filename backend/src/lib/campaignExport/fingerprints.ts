@@ -24,7 +24,7 @@ function entityKeyForPath(relativePath: string, markdown?: string): string {
 
 export async function fingerprintStagedExport(
   files: SovereignExportFile[],
-  input: { exportId: string; campaignId: string },
+  input: { exportId: string; chainId?: string; campaignId: string },
 ): Promise<CampaignFingerprintInventory> {
   const entities: Record<string, string> = {};
   const paths: Record<string, string> = {};
@@ -49,6 +49,7 @@ export async function fingerprintStagedExport(
   return {
     version: 1,
     exportId: input.exportId,
+    ...(input.chainId ? { chainId: input.chainId } : {}),
     campaignId: input.campaignId,
     entities,
     paths,
@@ -60,6 +61,9 @@ export function parseFingerprintInventory(raw: unknown): CampaignFingerprintInve
   if (!raw || typeof raw !== 'object') throw new Error('Invalid fingerprints sidecar');
   const value = raw as CampaignFingerprintInventory;
   if (value.version !== 1 || typeof value.exportId !== 'string' || typeof value.campaignId !== 'string') {
+    throw new Error('Invalid fingerprints sidecar');
+  }
+  if (value.chainId !== undefined && (typeof value.chainId !== 'string' || !value.chainId)) {
     throw new Error('Invalid fingerprints sidecar');
   }
   if (!value.entities || typeof value.entities !== 'object' || !value.paths || typeof value.paths !== 'object') {

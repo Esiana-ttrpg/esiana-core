@@ -31,7 +31,12 @@ import {
   SOVEREIGN_KNOWLEDGE_PATH,
 } from './sovereignKnowledge.js';
 
-const SKIP_ASSET_TYPES = new Set(['campaign-import-zip', 'campaign-backup-zip', 'campaign-export-zip']);
+const SKIP_ASSET_TYPES = new Set([
+  'campaign-import-zip',
+  'campaign-backup-zip',
+  'campaign-export-zip',
+  'admin-campaign-export-zip',
+]);
 
 function mediaFilenameForAsset(assetId: string, originalUrl: string): string {
   const ext = path.extname(uploadFilenameFromUrl(originalUrl) ?? originalUrl) || '.bin';

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { stageBackupZip, type StagedBackupZip } from './stagedBackupZip.js';
 import { streamCampaignBackupZip } from './campaignExport/buildCampaignBackupZip.js';
 import { sha256File } from './campaignExport/hashBytes.js';
@@ -35,6 +36,8 @@ export interface InspectedBackupChain {
   order: Array<{ exportId: string; kind: 'full' | 'delta' }>;
 }
 
+type ShardFile = Extract<InspectedBackupFile, { kind: 'shard' }>;
+
 function campaignIdOf(manifest: Record<string, unknown> | undefined): string {
   const campaign = manifest?.campaign;
   if (campaign && typeof campaign === 'object' && typeof (campaign as { id?: unknown }).id === 'string') {
@@ -51,7 +54,7 @@ function requiredManifestId(manifest: Record<string, unknown>, key: string): str
 
 function assertBundleMatchesShards(
   bundle: Extract<InspectedBackupFile, { kind: 'bundle' }>['bundle'],
-  shards: Array<Extract<InspectedBackupFile, { kind: 'shard' }>>,
+  shards: ShardFile[],
 ): void {
   if (bundle.kind !== 'full' && bundle.kind !== 'delta') {
     throw new Error('Invalid backup bundle manifest');
@@ -85,6 +88,32 @@ function assertBundleMatchesShards(
   }
 }
 
+function validateShardManifests(group: ShardFile[]): Record<string, unknown> {
+  const header = group[0]?.header;
+  if (!header) throw new Error('Backup shard set is incomplete');
+  const manifests = group.flatMap((shard) => shard.manifest ? [shard.manifest] : []);
+  const accepted = manifests[0];
+  if (!accepted) throw new Error('Backup manifest.json is missing from shard set');
+  if (accepted.format !== CAMPAIGN_BACKUP_FORMAT && accepted.format !== CAMPAIGN_DELTA_FORMAT) {
+    throw new Error('Unsupported backup manifest in shard');
+  }
+  const kind = accepted.format === CAMPAIGN_BACKUP_FORMAT ? 'full' : 'delta';
+  if (
+    requiredManifestId(accepted, 'exportId') !== header.exportId
+    || campaignIdOf(accepted) !== header.campaignId
+    || requiredManifestId(accepted, 'chainId') !== header.chainId
+    || kind !== header.kind
+  ) {
+    throw new Error('Backup shard metadata does not match its archive manifest');
+  }
+  for (const manifest of manifests.slice(1)) {
+    if (!isDeepStrictEqual(manifest, accepted)) {
+      throw new Error('Backup shard set has conflicting manifest entries');
+    }
+  }
+  return accepted;
+}
+
 async function filesFromStaged(staged: StagedBackupZip): Promise<SovereignExportFile[]> {
   return Object.values(staged.files)
     .filter((entry) => entry.name !== 'shard.json')
@@ -93,6 +122,7 @@ async function filesFromStaged(staged: StagedBackupZip): Promise<SovereignExport
 
 async function materializeLogicalArchive(
   members: InspectedBackupFile[],
+  acceptedShardManifest?: Record<string, unknown>,
 ): Promise<{ files: SovereignExportFile[]; staged: StagedBackupZip[]; manifest: Record<string, unknown>; kind: 'full' | 'delta' }> {
   const shards = members.filter((item) => item.kind === 'shard');
   if (shards.length) {
@@ -101,21 +131,20 @@ async function materializeLogicalArchive(
     const ordered = [...shards].sort((a, b) => (a.kind === 'shard' && b.kind === 'shard' ? a.header.index - b.header.index : 0));
     const staged: StagedBackupZip[] = [];
     const files: SovereignExportFile[] = [];
-    let manifest: Record<string, unknown> | undefined;
     try {
       for (const shard of ordered) {
         if (shard.kind !== 'shard') continue;
         const zip = await stageBackupZip(shard.path);
         staged.push(zip);
-        files.push(...await filesFromStaged(zip));
-        if (shard.manifest) manifest = shard.manifest;
+        files.push(...(await filesFromStaged(zip)).filter((file) => file.path !== 'manifest.json'));
       }
-      if (!manifest) throw new Error('Backup manifest.json is missing');
-      if (manifest.format !== CAMPAIGN_BACKUP_FORMAT && manifest.format !== CAMPAIGN_DELTA_FORMAT) {
+      if (!acceptedShardManifest) throw new Error('Backup manifest.json is missing');
+      if (acceptedShardManifest.format !== CAMPAIGN_BACKUP_FORMAT && acceptedShardManifest.format !== CAMPAIGN_DELTA_FORMAT) {
         throw new Error('Unsupported backup manifest in shard');
       }
-      const kind = manifest.format === CAMPAIGN_BACKUP_FORMAT ? 'full' : 'delta';
-      return { files, staged, manifest, kind };
+      const kind = acceptedShardManifest.format === CAMPAIGN_BACKUP_FORMAT ? 'full' : 'delta';
+      files.push({ path: 'manifest.json', content: JSON.stringify(acceptedShardManifest) });
+      return { files, staged, manifest: acceptedShardManifest, kind };
     } catch (error) {
       await Promise.all(staged.map((zip) => zip.close()));
       throw error;
@@ -138,6 +167,7 @@ async function materializeLogicalArchive(
 export async function inspectBackupChain(filePaths: string[]): Promise<{
   inspected: InspectedBackupFile[];
   summary: InspectedBackupChain;
+  acceptedShardManifests: Map<string, Record<string, unknown>>;
 }> {
   const inspected = await Promise.all(filePaths.map((filePath) => inspectBackupFile(filePath)));
   const bundles = inspected.filter((item) => item.kind === 'bundle');
@@ -172,7 +202,8 @@ export async function inspectBackupChain(filePaths: string[]): Promise<{
     }
   }
 
-  const logical: Array<{ manifest: Record<string, unknown>; kind: 'full' | 'delta'; shard?: Extract<InspectedBackupFile, { kind: 'shard' }>['header'] }> = [];
+  const acceptedShardManifests = new Map<string, Record<string, unknown>>();
+  const logical: Array<{ manifest: Record<string, unknown>; kind: 'full' | 'delta'; shard?: ShardFile['header'] }> = [];
   const shards = inspected.filter((item) => item.kind === 'shard');
   if (shards.length) {
     const groups = new Map<string, Array<Extract<InspectedBackupFile, { kind: 'shard' }>>>();
@@ -185,12 +216,9 @@ export async function inspectBackupChain(filePaths: string[]): Promise<{
     for (const group of groups.values()) {
       // Inspection must only read bounded metadata from the ZIP entries. Full
       // extraction belongs to reconstruction after the chain is accepted.
-      const manifest = group.find((shard) => shard.manifest)?.manifest;
-      if (!manifest) throw new Error('Backup manifest.json is missing from shard set');
-      if (manifest.format !== CAMPAIGN_BACKUP_FORMAT && manifest.format !== CAMPAIGN_DELTA_FORMAT) {
-        throw new Error('Unsupported backup manifest in shard');
-      }
+      const manifest = validateShardManifests(group);
       const kind = manifest.format === CAMPAIGN_BACKUP_FORMAT ? 'full' : 'delta';
+      acceptedShardManifests.set(group[0]!.header.exportId, manifest);
       logical.push({ manifest, kind, shard: group[0]!.header });
     }
   }
@@ -251,7 +279,7 @@ export async function inspectBackupChain(filePaths: string[]): Promise<{
   }
   if (byParent.size) throw new Error('Backup chain is missing a parent baseline');
 
-  return { inspected, summary: { campaignId, chainId, order } };
+  return { inspected, summary: { campaignId, chainId, order }, acceptedShardManifests };
 }
 
 async function reconstructFiles(members: BackupChainMember[]): Promise<SovereignExportFile[]> {
@@ -287,7 +315,7 @@ export async function reconstructBackupChain(filePaths: string[]): Promise<{
   fingerprints: CampaignFingerprintInventory | null;
   close: () => Promise<void>;
 }> {
-  const { inspected, summary } = await inspectBackupChain(filePaths);
+  const { inspected, summary, acceptedShardManifests } = await inspectBackupChain(filePaths);
   const members: BackupChainMember[] = [];
   const stagedAll: StagedBackupZip[] = [];
   try {
@@ -299,7 +327,10 @@ export async function reconstructBackupChain(filePaths: string[]): Promise<{
         }
         return false;
       });
-      const materialized = await materializeLogicalArchive(group.length ? group : inspected.filter((item) => item.kind === step.kind));
+      const materialized = await materializeLogicalArchive(
+        group.length ? group : inspected.filter((item) => item.kind === step.kind),
+        acceptedShardManifests.get(step.exportId),
+      );
       stagedAll.push(...materialized.staged);
       members.push({
         exportId: step.exportId,

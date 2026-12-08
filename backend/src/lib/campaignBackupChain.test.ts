@@ -296,3 +296,36 @@ test('shard bundles and chain lineage must match exactly', async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('shard groups reject conflicting embedded manifest entries', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'esiana-shard-conflict-'));
+  const prepared = await prepareFullBackupArchive(sampleExport());
+  const acceptedManifest = prepared.files.find((file) => file.path === 'manifest.json')!;
+  const conflictingManifest = {
+    ...JSON.parse(String(acceptedManifest.content)),
+    harmlessButConflictingField: 'different',
+  };
+  const bundle = await writeShardBundle({
+    files: [
+      { path: 'manifest.json', content: acceptedManifest.content },
+      { path: 'manifest.json', content: JSON.stringify(conflictingManifest) },
+      ...prepared.files.filter((file) => file.path !== 'manifest.json'),
+    ],
+    outputDir: dir,
+    basename: 'world',
+    exportId: prepared.exportId,
+    campaignId: 'camp-1',
+    chainId: prepared.chainId,
+    kind: 'full',
+    targetBytes: 1,
+  });
+  try {
+    await assert.rejects(
+      () => inspectBackupChain([bundle.bundlePath, ...bundle.shardPaths]),
+      /conflicting manifest entries/i,
+    );
+  } finally {
+    await prepared.frozen.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -1134,7 +1134,7 @@ paths:
         - Wiki
       summary: List visible session recordings
       description: >-
-        Requires authenticated campaign membership. session_audio requires the relevant audio upload capability; campaign_backup and campaign_import require campaign settings modification plus asset-upload permission. Global provider administration does not confer content access. Times are integer milliseconds.
+        Requires authenticated campaign membership, session visibility for the requested timeline entry, and recording-level read visibility for every returned recording. Global provider administration does not confer content access. Times are integer milliseconds.
 
 
         External clients authenticate with an ordinary campaign member’s scoped API token. Read operations require campaign:read; mutations require campaign:write. Token scopes never replace campaign membership, session disclosure, operation permissions, storage quotas, or upload ownership.
@@ -2794,7 +2794,7 @@ paths:
         - Wiki
       summary: Reserve quota and begin a resumable audio or backup upload
       description: >-
-        Requires authenticated campaign membership and the relevant audio capability. Global provider administration does not confer content access. Times are integer milliseconds.
+        Requires authenticated campaign membership and permissions determined by purpose: `session_audio` requires access to the named recording plus the applicable audio upload capability; `campaign_backup` and `campaign_import` each require campaign-settings modification and campaign asset-upload capability. Global provider administration does not confer content access. Times are integer milliseconds.
 
 
         External clients authenticate with an ordinary campaign member’s scoped API token. Read operations require campaign:read; mutations require campaign:write. Token scopes never replace campaign membership, session disclosure, operation permissions, storage quotas, or upload ownership.

@@ -735,6 +735,7 @@ export function NewCampaignWizard({
                 campaign={createdCampaign}
                 onDone={handleCreatedDone}
                 scheduleWarning={scheduleWarning}
+                setupPending={submitting}
               />
             </>
           ) : (

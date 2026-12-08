@@ -81,6 +81,7 @@ function trimTaskHistory(): void {
 }
 
 export function createBackgroundTask(input: {
+  id?: string;
   taskName: string;
   targetCampaign?: string | null;
   type: BackgroundTaskType;
@@ -96,7 +97,7 @@ export function createBackgroundTask(input: {
   const completed = status === 'COMPLETED' || status === 'FAILED';
 
   const task: BackgroundTaskInternal = {
-    id: randomUUID(),
+    id: input.id ?? randomUUID(),
     taskName: input.taskName,
     targetCampaign: input.targetCampaign ?? null,
     type: input.type,
@@ -117,6 +118,15 @@ export function createBackgroundTask(input: {
   tasks.set(task.id, task);
   trimTaskHistory();
   return serialize(task);
+}
+
+/**
+ * Rehydrate a durable archive task after a process restart. Only queue-owned
+ * tasks use caller-provided IDs; ordinary UI tasks remain memory-only.
+ */
+export function restoreBackgroundTask(input: Parameters<typeof createBackgroundTask>[0]): BackgroundTaskRecord {
+  const existing = input.id ? tasks.get(input.id) : undefined;
+  return existing ? serialize(existing) : createBackgroundTask(input);
 }
 
 export function updateBackgroundTask(

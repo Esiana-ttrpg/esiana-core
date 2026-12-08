@@ -10,7 +10,7 @@ import { writeShardBundle } from './campaignExport/shardBackup.js';
 import {
   claimExportSnapshotGeneration,
   publishCampaignBackupBaseline,
-  readCampaignBackupBaseline,
+  resolveIncrementalBaseline,
 } from './campaignBackupBaseline.js';
 import { loadCandidateBaseline } from './campaignBackupCandidate.js';
 import type { CampaignBackupExportKind, CampaignFingerprintInventory } from './campaignExport/types.js';
@@ -32,10 +32,10 @@ export interface CampaignExportJobResult {
   };
 }
 
-function buildBackupBasename(handle: string): string {
+function buildBackupBasename(handle: string, exportId: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const safeSlug = handle.replace(/[^a-z0-9-]+/gi, '-');
-  return `esiana-campaign-${safeSlug}-${stamp}`;
+  return `esiana-campaign-${safeSlug}-${stamp}-${exportId}`;
 }
 
 export async function runCampaignExportJob(input: {
@@ -64,22 +64,21 @@ export async function runCampaignExportJob(input: {
 
   let prepared;
   if (mode === 'incremental') {
-    const stored = await readCampaignBackupBaseline(input.campaignId);
     const candidate = input.baselinePath
       ? await loadCandidateBaseline(input.baselinePath, input.campaignId)
-      : stored?.fingerprints;
-    if (!candidate) throw new Error('Incremental export requires a stored or uploaded baseline');
+      : undefined;
+    const baseline = await resolveIncrementalBaseline(input.campaignId, candidate);
     prepared = await prepareDeltaBackupArchive({
       exportResult,
-      baseline: candidate,
-      parentExportId: candidate.exportId,
-      chainId: stored?.chainId ?? candidate.exportId,
+      baseline: baseline.fingerprints,
+      parentExportId: baseline.parentExportId,
+      chainId: baseline.chainId,
     });
   } else {
     prepared = await prepareFullBackupArchive(exportResult);
   }
 
-  const basename = buildBackupBasename(input.handle);
+  const basename = buildBackupBasename(input.handle, prepared.exportId);
   const written: string[] = [];
   try {
     if (input.shard) {
@@ -123,6 +122,6 @@ export async function runCampaignExportJob(input: {
     await Promise.all(written.map((filePath) => fs.promises.unlink(filePath).catch(() => {})));
     throw error;
   } finally {
-    await prepared.frozen.close();
+    await prepared.frozen.close().catch(() => {});
   }
 }

@@ -245,6 +245,7 @@ export async function downloadAdminCampaignBackup(
       exportKind: 'full',
       mode: 'full',
       shard,
+      publishBaseline: false,
     });
     outputPaths = result.filesWritten;
     if (!shard && result.filesWritten.length === 1) {

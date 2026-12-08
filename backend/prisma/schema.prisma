@@ -2589,6 +2589,8 @@ model AssetUploadSession {
   sizeBytes BigInt
   offsetBytes BigInt @default(0)
   status String @default("uploading")
+  /// Durable ownership for campaign archive import/restore handoffs.
+  archiveTask Json?
   fileId String?
   expiresAt DateTime
   createdAt DateTime @default(now())

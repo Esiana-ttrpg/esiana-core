@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { inspectBackupFile } from './campaignBackupInspect.js';
-import { CAMPAIGN_BACKUP_FORMAT } from './campaignExport/types.js';
+import { CAMPAIGN_BACKUP_FORMAT, CAMPAIGN_BUNDLE_FORMAT } from './campaignExport/types.js';
 import { buildCampaignBackupZip } from './campaignExport/buildCampaignBackupZip.js';
 
 test('legacy full backups remain inspectable without fingerprints', async () => {
@@ -37,6 +37,49 @@ test('standalone backup metadata is size-limited before parsing', async () => {
   await fs.writeFile(filePath, `{"format":"esiana-campaign-bundle-v1","padding":"${'x'.repeat(1024 * 1024)}"}`);
   try {
     await assert.rejects(() => inspectBackupFile(filePath), /metadata is too large/i);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('standalone fingerprint inventories allow supported large page sets', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'esiana-fingerprint-large-'));
+  const filePath = path.join(dir, 'fingerprints.json');
+  const paths = Object.fromEntries(
+    Array.from({ length: 10_000 }, (_, index) => [
+      `sovereign/wiki/page-${index}.md`,
+      `${String(index).padStart(64, '0')}`,
+    ]),
+  );
+  await fs.writeFile(filePath, JSON.stringify({
+    version: 1,
+    exportId: 'export-1',
+    campaignId: 'campaign-1',
+    entities: paths,
+    paths,
+  }));
+  try {
+    const inspected = await inspectBackupFile(filePath);
+    assert.equal(inspected.kind, 'fingerprints');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('bundle metadata keeps its smaller dedicated limit', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'esiana-bundle-metadata-'));
+  const filePath = path.join(dir, 'oversized.bundle.json');
+  await fs.writeFile(filePath, JSON.stringify({
+    format: CAMPAIGN_BUNDLE_FORMAT,
+    exportId: 'export-1',
+    campaignId: 'campaign-1',
+    chainId: 'export-1',
+    kind: 'full',
+    shards: [],
+    padding: 'x'.repeat(1024 * 1024),
+  }));
+  try {
+    await assert.rejects(() => inspectBackupFile(filePath), /bundle metadata is too large/i);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

@@ -40,6 +40,7 @@ export async function prepareFullBackupArchive(
     const chainId = exportResult.manifest.chainId ?? exportId;
     const fingerprints = await fingerprintStagedExport(frozen.files, {
       exportId,
+      chainId,
       campaignId: exportResult.manifest.campaign.id,
     });
     const manifest = { ...exportResult.manifest, exportId, chainId, fingerprintsPath: FINGERPRINTS_PATH };
@@ -79,6 +80,7 @@ export async function prepareDeltaBackupArchive(input: {
     const exportId = input.exportResult.manifest.exportId ?? randomUUID();
     const fingerprints = await fingerprintStagedExport(frozen.files, {
       exportId,
+      chainId: input.chainId,
       campaignId: input.exportResult.manifest.campaign.id,
     });
 

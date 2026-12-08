@@ -7,10 +7,10 @@ import type { Response } from 'express';
 import type { CampaignScopedRequest } from '../middleware/campaignScope.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
 import { authorizeAudioBackup, authorizeCampaignExport } from '../lib/audioCore.js';
-import { CAMPAIGN_BACKUP_FORMAT } from '../lib/campaignExport/types.js';
 import { appendSystemLog } from '../lib/systemLogBuffer.js';
 import { env } from '../config/env.js';
 import { prisma } from '../lib/prisma.js';
+import { Prisma } from '../lib/prismaClient.js';
 import { buildImportStagingAssetData } from '../lib/importStagingRetention.js';
 import {
   createBackgroundTask,
@@ -21,13 +21,17 @@ import {
 } from '../lib/notifications/notificationService.js';
 import { NotificationType } from '../lib/notifications/types.js';
 import { campaignSettingsPath } from '../lib/notifications/deepLinks.js';
-import { enqueueCampaignBackupRestore, enqueueCampaignImportZip } from '../lib/importQueue.js';
+import {
+  enqueueCampaignBackupRestore,
+  enqueueCampaignImportZip,
+  archiveTaskBlocksReuse,
+  persistArchiveTask,
+} from '../lib/importQueue.js';
 import { resolveSafeUploadPath } from '../lib/uploadValidation.js';
 import { runCampaignExportJob } from '../lib/campaignExportJob.js';
 import { publishCampaignBackupBaseline, readCampaignBackupBaseline } from '../lib/campaignBackupBaseline.js';
 import { inspectBackupChain, reconstructBackupChain } from '../lib/campaignBackupChain.js';
 import { inspectBackupFile } from '../lib/campaignBackupInspect.js';
-import { readBackupManifest } from '../lib/stagedBackupZip.js';
 
 function parseExportOptions(source: Record<string, unknown> | undefined) {
   const mode = source?.mode === 'incremental' ? 'incremental' as const : 'full' as const;
@@ -106,6 +110,7 @@ async function processAsyncCampaignExport(input: {
         downloads: assets.map((asset, index) => ({
           assetId: asset.id,
           filename: result.downloadNames[index],
+          url: `/api/campaigns/${input.handle}/backup/download/${asset.id}`,
         })),
         exportId: result.exportId,
         baselinePublished,
@@ -119,7 +124,15 @@ async function processAsyncCampaignExport(input: {
       vars: { campaignName: result.campaignName },
       linkUrl: `/api/campaigns/${input.handle}/backup/download/${assets[0]!.id}`,
       campaignId: input.campaignId,
-      metadata: { assetId: assets[0]!.id, filename: result.downloadNames[0], downloads: assets.map((asset, index) => ({ assetId: asset.id, filename: result.downloadNames[index] })) },
+      metadata: {
+        assetId: assets[0]!.id,
+        filename: result.downloadNames[0],
+        downloads: assets.map((asset, index) => ({
+          assetId: asset.id,
+          filename: result.downloadNames[index],
+          url: `/api/campaigns/${input.handle}/backup/download/${asset.id}`,
+        })),
+      },
       expiresAt: assets[0]?.expiresAt,
     });
   } catch (error) {
@@ -374,6 +387,14 @@ async function handoffRestoreZip(input: {
       },
     });
     updateBackgroundTask(task.id, { progress: 10, status: 'PENDING' });
+    if (input.sourceUploads.length) {
+      await persistArchiveTask({
+        uploadIds: input.sourceUploads.map((upload) => upload.id),
+        taskId: task.id,
+        kind: 'restore',
+        stagedAssetId: asset.id,
+      });
+    }
     enqueueCampaignBackupRestore(input.campaignId, task.id);
     return task.id;
   } catch (error) {
@@ -381,7 +402,7 @@ async function handoffRestoreZip(input: {
     if (stagedPath) await fs.unlink(stagedPath).catch(() => {});
     await Promise.all(claimed.map((id) => prisma.assetUploadSession.updateMany({
       where: { id, status: 'restoring' },
-      data: { status: 'complete' },
+      data: { status: 'complete', archiveTask: Prisma.JsonNull },
     })));
     throw error;
   }
@@ -408,6 +429,10 @@ export async function restoreCampaignBackup(
           res.status(409).json({ error: 'Backup upload is already being restored or has been consumed', code: 'backup_upload_consumed' });
           return;
         }
+        if (upload && archiveTaskBlocksReuse(upload.archiveTask)) {
+          res.status(409).json({ error: 'Backup restore requires reconciliation before retry', code: 'backup_restore_reconciliation_required' });
+          return;
+        }
         if (!upload || upload.status !== 'complete' || !upload.assetId || upload.expiresAt <= new Date()) {
           res.status(400).json({ error: 'A completed, unexpired backup upload is required' });
           return;
@@ -415,16 +440,15 @@ export async function restoreCampaignBackup(
         uploads.push({ id: upload.id, assetId: upload.assetId });
       }
       const paths = await Promise.all(uploadIds.map((id: string) => resolveUploadPath(campaignId, req.user!.id, id)));
-      await inspectBackupChain(paths);
       const sourceUploads = uploads.map((upload, index) => ({
         ...upload,
         sourcePath: paths[index],
       }));
       if (paths.length === 1) {
+        // A standalone full archive can be validated directly. Chains are
+        // validated by reconstruction so sharded inputs are checksummed once.
         const inspected = await inspectBackupFile(paths[0]!);
         if (inspected.kind === 'full') {
-          const manifest = await readBackupManifest(paths[0]!);
-          if (manifest.format !== CAMPAIGN_BACKUP_FORMAT) throw new Error('Unsupported campaign backup format');
           const taskId = await handoffRestoreZip({
             campaignId,
             handle,
@@ -470,6 +494,9 @@ export async function restoreCampaignBackup(
       zipPath: currentPath,
       sourceUploads: [],
     });
+    // The handoff has made a worker-owned copy. This direct multipart upload
+    // has no upload-session asset to retain, so remove only the original file.
+    await fs.unlink(currentPath).catch(() => {});
     appendSystemLog('info', `Campaign backup restore queued: ${handle} (${campaignId})`);
     res.status(202).json({ taskId });
   } catch (error) {
@@ -492,6 +519,10 @@ export async function importCampaignMarkdownZip(
     const upload = await prisma.assetUploadSession.findFirst({
       where: { id: uploadId, campaignId: req.campaign!.campaignId, userId: req.user!.id, purpose: 'campaign_import' },
     });
+    if (upload && archiveTaskBlocksReuse(upload.archiveTask)) {
+      res.status(409).json({ error: 'Import requires reconciliation before retry', code: 'import_reconciliation_required' });
+      return;
+    }
     if (!upload || upload.status !== 'complete' || !upload.assetId) {
       res.status(400).json({ error: 'A completed import upload is required' });
       return;
@@ -534,6 +565,12 @@ export async function importCampaignMarkdownZip(
           sourceUpload: { id: upload.id, assetId: asset.id },
         },
       });
+      await persistArchiveTask({
+        uploadIds: [upload.id],
+        taskId: task.id,
+        kind: 'import',
+        stagedAssetId: staged.id,
+      });
       enqueueCampaignImportZip(req.campaign!.campaignId, task.id);
       res.status(202).json({ taskId: task.id });
     } catch (error) {
@@ -541,7 +578,7 @@ export async function importCampaignMarkdownZip(
       await fs.unlink(nextPath).catch(() => {});
       await prisma.assetUploadSession.updateMany({
         where: { id: upload.id, status: 'importing' },
-        data: { status: 'complete' },
+        data: { status: 'complete', archiveTask: Prisma.JsonNull },
       });
       throw error;
     }

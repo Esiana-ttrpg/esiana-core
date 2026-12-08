@@ -39,6 +39,7 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
   const [shardExport, setShardExport] = useState(false);
   const [storedBaseline, setStoredBaseline] = useState<{ exportId: string; exportedAt: string } | null>(null);
   const [baselineFile, setBaselineFile] = useState<File | null>(null);
+  const exportPending = busy || asyncBusy;
 
   const loadCalendars = useCallback(async () => {
     if (!campaignHandle) return;
@@ -76,25 +77,34 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
   const selectedCalendar =
     calendars.find((calendar) => calendar.id === selectedCalendarId) ?? null;
 
-  async function resolveBaselineUploadId(): Promise<string | undefined> {
-    if (!baselineFile) return undefined;
-    return uploadBackupBaseline(campaignHandle, baselineFile);
+  async function resolveBaselineUploadId(file: File | null): Promise<string | undefined> {
+    if (!file) return undefined;
+    return uploadBackupBaseline(campaignHandle, file);
+  }
+
+  function clearSubmittedBaseline(file: File | null) {
+    if (!file) return;
+    setBaselineFile((current) => (current === file ? null : current));
+    if (baselineInputRef.current?.files?.[0] === file) {
+      baselineInputRef.current.value = '';
+    }
   }
 
   async function handleAsyncDownload() {
+    const submittedBaselineFile = baselineFile;
     setAsyncBusy(true);
     setError(null);
     setMessage(null);
     try {
-      const baselineUploadId = exportMode === 'incremental' ? await resolveBaselineUploadId() : undefined;
+      const baselineUploadId =
+        exportMode === 'incremental' ? await resolveBaselineUploadId(submittedBaselineFile) : undefined;
       await startAsyncCampaignBackup(campaignHandle, {
         mode: exportMode,
         shard: shardExport,
         baselineUploadId,
       });
       if (baselineUploadId) {
-        setBaselineFile(null);
-        if (baselineInputRef.current) baselineInputRef.current.value = '';
+        clearSubmittedBaseline(submittedBaselineFile);
       }
       setMessage(
         'Export started in the background. You will get an in-app notification with a download link when it is ready.',
@@ -114,20 +124,21 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
     );
     if (!confirmed) return;
 
+    const submittedBaselineFile = baselineFile;
     setBusy(true);
     setError(null);
     setMessage(null);
 
     try {
-      const baselineUploadId = exportMode === 'incremental' ? await resolveBaselineUploadId() : undefined;
+      const baselineUploadId =
+        exportMode === 'incremental' ? await resolveBaselineUploadId(submittedBaselineFile) : undefined;
       const result = await downloadCampaignBackup(campaignHandle, {
         mode: exportMode,
         shard: shardExport,
         baselineUploadId,
       });
       if (baselineUploadId) {
-        setBaselineFile(null);
-        if (baselineInputRef.current) baselineInputRef.current.value = '';
+        clearSubmittedBaseline(submittedBaselineFile);
       }
       setMessage(result.downloads?.length
         ? `Backup download started for ${result.downloads.length} files.`
@@ -229,6 +240,7 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
               name="backup-mode"
               checked={exportMode === 'full'}
               onChange={() => setExportMode('full')}
+              disabled={exportPending}
             />
             <span>
               <span className="font-medium">Full backup</span>
@@ -241,6 +253,7 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
               name="backup-mode"
               checked={exportMode === 'incremental'}
               onChange={() => setExportMode('incremental')}
+              disabled={exportPending}
             />
             <span>
               <span className="font-medium">Incremental backup</span>
@@ -262,11 +275,13 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
               type="file"
               accept=".zip,.json,application/zip,application/json"
               className="hidden"
+              disabled={exportPending}
               onChange={(event) => setBaselineFile(event.target.files?.[0] ?? null)}
             />
             <button
               type="button"
               onClick={() => baselineInputRef.current?.click()}
+              disabled={exportPending}
               className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-elevated"
             >
               Previous campaign backup
@@ -282,6 +297,7 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
             type="checkbox"
             checked={shardExport}
             onChange={(event) => setShardExport(event.target.checked)}
+            disabled={exportPending}
           />
           Split large archives into smaller files
         </label>
@@ -289,7 +305,7 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
-            disabled={busy || (exportMode === 'incremental' && !storedBaseline && !baselineFile)}
+            disabled={exportPending || (exportMode === 'incremental' && !storedBaseline && !baselineFile)}
             onClick={() => void handleDownload()}
             className="inline-flex items-center gap-2 rounded-lg border border-primary/50 bg-primary/10 px-4 py-2 text-sm font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
           >
@@ -298,7 +314,7 @@ export function CampaignBackupTab({ campaignHandle }: CampaignBackupTabProps) {
           </button>
           <button
             type="button"
-            disabled={asyncBusy || (exportMode === 'incremental' && !storedBaseline && !baselineFile)}
+            disabled={exportPending || (exportMode === 'incremental' && !storedBaseline && !baselineFile)}
             onClick={() => void handleAsyncDownload()}
             className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-elevated disabled:opacity-50"
           >

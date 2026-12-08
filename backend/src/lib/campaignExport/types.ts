@@ -44,6 +44,8 @@ export interface CampaignDeltaManifest {
 export interface CampaignFingerprintInventory {
   version: 1;
   exportId: string;
+  /** Required to continue an uploaded export lineage. */
+  chainId?: string;
   campaignId: string;
   entities: Record<string, string>;
   paths: Record<string, string>;
