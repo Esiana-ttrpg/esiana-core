@@ -212,7 +212,7 @@ and published versus draft transcript access. The existing disposable SQLite
 audio suite also exercises dashboard follow-up against real completed-session
 and note records, including campaign isolation. It does not use developer data.
 
-Validated using Node 26.12.1 and pnpm 9.15.9: 721 frontend Node tests,
+Validated using Node 26.12.1 and pnpm 12.27.0: 721 frontend Node tests,
 81 frontend Vitest tests, 43 affected backend unit tests, and 94 disposable
 SQLite/audio/API tests pass. Frontend and backend TypeScript checks and the
 production build pass. Vite retains existing mixed static/dynamic import warnings.
