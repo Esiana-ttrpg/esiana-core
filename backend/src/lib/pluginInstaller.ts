@@ -1,8 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
-import { createGunzip } from 'node:zlib';
 import * as tar from 'tar';
 import { env } from '../config/env.js';
 import { registerCampaignPluginDefinition } from './campaignPlugins.js';
@@ -87,11 +85,7 @@ async function extractGithubPluginSource(
   try {
     await downloadToFile(archiveUrl, archivePath);
     await fs.promises.mkdir(extractDir, { recursive: true });
-    await pipeline(
-      fs.createReadStream(archivePath),
-      createGunzip(),
-      tar.extract({ cwd: extractDir }),
-    );
+    await tar.extract({ cwd: extractDir, file: archivePath });
 
     const repoRoot = findArchiveRoot(extractDir);
     const pluginSourceDir = path.join(repoRoot, source.path.replace(/\\/g, '/'));
