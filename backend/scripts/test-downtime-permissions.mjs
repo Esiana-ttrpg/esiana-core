@@ -16,10 +16,31 @@ const cache = path.join(root, 'node_modules/.cache');
 fs.mkdirSync(cache, { recursive: true });
 const directory = fs.mkdtempSync(path.join(cache, 'downtime-permissions-'));
 const schemaPath = path.join(directory, 'schema.prisma');
-const databaseUrl = `file:${path.join(directory, 'acceptance.db').replaceAll('\\', '/')}`;
+const databasePath = path.join(directory, 'acceptance.db');
+const databaseUrl = `file:${databasePath.replaceAll('\\', '/')}`;
 const configPath = path.join(directory, 'prisma.config.ts');
 const require = createRequire(import.meta.url);
 const cli = path.join(path.dirname(require.resolve('prisma/package.json')), 'build/index.js');
+
+function tryCompetingVisibilityWrite(pageId) {
+  // Prisma and this script can load different native SQLite libraries. Their
+  // in-process lock bookkeeping is separate, but POSIX file locks are per process.
+  return execFileSync(process.execPath, ['--input-type=module', '--eval', `
+    import Database from 'better-sqlite3';
+    const [databasePath, pageId] = process.argv.slice(1);
+    const writer = new Database(databasePath, { fileMustExist: true, timeout: 0 });
+    try {
+      const { changes } = writer.prepare('UPDATE "WikiPage" SET "visibility" = ? WHERE "id" = ?')
+        .run('GM_ONLY', pageId);
+      if (changes !== 1) throw new Error('Expected to update exactly one wiki page');
+      console.log('updated');
+    } catch (error) {
+      if (error.code !== 'SQLITE_BUSY') throw error;
+      console.log(error.code);
+    } finally { writer.close(); }
+  `, databasePath, pageId], { cwd: root, encoding: 'utf8', timeout: 3000 }).trim();
+}
+
 let db;
 let server;
 try {
@@ -30,7 +51,7 @@ try {
   execFileSync(process.execPath, [cli, 'generate', '--config', configPath], { cwd: root, stdio: 'pipe' });
   const sql = execFileSync(process.execPath, [cli, 'migrate', 'diff', '--from-empty',
     '--to-schema', schemaPath, '--script', '--config', configPath], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const sqlite = new Database(path.join(directory, 'acceptance.db'));
+  const sqlite = new Database(databasePath);
   try {
     // Prisma's SQLite diff emits bare JSON defaults; quote them in this temporary DDL.
     sqlite.exec(sql.replaceAll('DEFAULT {}', "DEFAULT '{}'").replaceAll('DEFAULT []', "DEFAULT '[]'"));
@@ -129,21 +150,17 @@ try {
     person.characterPageId, { havenId: haven.id })), /Forbidden/);
   await db.wikiPage.update({ where: { id: haven.wikiPageId }, data: { visibility: 'PARTY' } });
   const beforeLock = await db.wikiPage.findUniqueOrThrow({ where: { id: haven.wikiPageId } });
-  const competingWriter = new Database(path.join(directory, 'acceptance.db'), { timeout: 0 });
-  try {
-    await db.$transaction(async (tx) => {
-      await authorizeDowntimePersonWrite(tx, actor, campaign.id, person.characterPageId, { havenId: haven.id });
-      // A visibility UPDATE on another connection cannot cross the authorization/write interval.
-      assert.throws(() => competingWriter.prepare('UPDATE "WikiPage" SET "visibility" = ? WHERE "id" = ?')
-        .run('GM_ONLY', haven.wikiPageId), /locked/);
-      await tx.downtimePersonRelationship.update({ where: { id: person.id }, data: { notes: 'Authorized while visibility is locked' } });
-    });
-    const afterLock = await db.wikiPage.findUniqueOrThrow({ where: { id: haven.wikiPageId } });
-    assert.equal(afterLock.updatedAt.getTime(), beforeLock.updatedAt.getTime(), 'authorization locks preserve wiki timestamps');
-    assert.equal(afterLock.visibility, 'PARTY');
-    competingWriter.prepare('UPDATE "WikiPage" SET "visibility" = ? WHERE "id" = ?').run('GM_ONLY', haven.wikiPageId);
-    assert.equal((await db.wikiPage.findUniqueOrThrow({ where: { id: haven.wikiPageId } })).visibility, 'GM_ONLY');
-  } finally { competingWriter.close(); }
+  await db.$transaction(async (tx) => {
+    await authorizeDowntimePersonWrite(tx, actor, campaign.id, person.characterPageId, { havenId: haven.id });
+    assert.equal(tryCompetingVisibilityWrite(haven.wikiPageId), 'SQLITE_BUSY',
+      'visibility writes must be blocked between authorization and the relationship update');
+    await tx.downtimePersonRelationship.update({ where: { id: person.id }, data: { notes: 'Authorized while visibility is locked' } });
+  });
+  const afterLock = await db.wikiPage.findUniqueOrThrow({ where: { id: haven.wikiPageId } });
+  assert.equal(afterLock.updatedAt.getTime(), beforeLock.updatedAt.getTime(), 'authorization locks preserve wiki timestamps');
+  assert.equal(afterLock.visibility, 'PARTY');
+  assert.equal(tryCompetingVisibilityWrite(haven.wikiPageId), 'updated');
+  assert.equal((await db.wikiPage.findUniqueOrThrow({ where: { id: haven.wikiPageId } })).visibility, 'GM_ONLY');
   const calendar = await db.fantasyCalendar.create({ data: { campaignId: campaign.id, name: 'World calendar',
     weekdays: [{ name: 'First', length: 1 }], months: [{ name: 'First', length: 30, type: 'standard' }], seasons: [], moons: [], leapDays: [] } });
   const grantObserver = (granted) => {
