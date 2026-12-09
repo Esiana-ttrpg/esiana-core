@@ -1,7 +1,7 @@
 import type { IngestImageResult } from './assetIngest.js';
 import { AssetTypes } from '../types/domain.js';
 
-const DATA_IMAGE_PATTERN = /data:([^;,]+);base64,([^\s)"'>]+)/g;
+const MAX_DATA_IMAGE_MIME_LENGTH = 128;
 
 export class InlineImageNormalizationError extends Error {
   constructor(message: string) {
@@ -52,6 +52,59 @@ function decodeDataImage(mimeType: string, encoded: string, maxBytes: number): B
   return buffer;
 }
 
+function isMarkdownDataUrlBoundary(char: string): boolean {
+  return char <= ' ' || char === ')' || char === '"' || char === "'" || char === '>';
+}
+
+/**
+ * Locates data URLs in linear time. Regex-based scanning here is unsafe because this
+ * input is authored content and may contain deliberately repetitive `data:` sequences.
+ */
+function findMarkdownDataUrls(markdown: string, maxBytes: number): string[] {
+  const urls: string[] = [];
+  const maxEncodedBytes = Math.ceil(maxBytes / 3) * 4 + 4;
+  let cursor = 0;
+
+  while (cursor < markdown.length) {
+    const start = markdown.indexOf('data:', cursor);
+    if (start === -1) break;
+
+    const mimeStart = start + 'data:'.length;
+    const mimeLimit = Math.min(markdown.length, mimeStart + MAX_DATA_IMAGE_MIME_LENGTH);
+    let semicolon = -1;
+    for (let index = mimeStart; index < mimeLimit; index += 1) {
+      if (markdown[index] === ';') {
+        semicolon = index;
+        break;
+      }
+    }
+    if (semicolon === -1 || !markdown.startsWith(';base64,', semicolon)) {
+      cursor = mimeStart;
+      continue;
+    }
+
+    const payloadStart = semicolon + ';base64,'.length;
+    let payloadEnd = payloadStart;
+    while (
+      payloadEnd < markdown.length &&
+      !isMarkdownDataUrlBoundary(markdown[payloadEnd]!)
+    ) {
+      if (payloadEnd - payloadStart > maxEncodedBytes) {
+        const maxMb = Math.round(maxBytes / (1024 * 1024));
+        throw new InlineImageNormalizationError(
+          `Embedded image exceeds the maximum upload size of ${maxMb} MB.`,
+        );
+      }
+      payloadEnd += 1;
+    }
+
+    urls.push(markdown.slice(start, payloadEnd));
+    cursor = payloadEnd;
+  }
+
+  return urls;
+}
+
 /**
  * Promotes data-image URLs in the persisted wiki block shape. The product currently
  * stores TipTap content as Markdown, while imported/custom content can also contain
@@ -93,15 +146,18 @@ export async function normalizeInlineImages<T>(
   const visit = async (value: unknown, key?: string): Promise<unknown> => {
     if (typeof value === 'string') {
       if (key !== 'markdown') return value;
-      const matches = [...value.matchAll(DATA_IMAGE_PATTERN)];
-      if (!matches.length) return value;
-      let next = value;
-      for (const match of matches) {
-        const source = match[0];
+      const urls = findMarkdownDataUrls(value, maxBytes);
+      if (!urls.length) return value;
+      let next = '';
+      let cursor = 0;
+      for (const source of urls) {
         const replacement = await promote(source);
-        next = next.replace(source, replacement);
+        const sourceIndex = value.indexOf(source, cursor);
+        next += value.slice(cursor, sourceIndex);
+        next += replacement;
+        cursor = sourceIndex + source.length;
       }
-      return next;
+      return next + value.slice(cursor);
     }
     if (Array.isArray(value)) return Promise.all(value.map((entry) => visit(entry)));
     if (!value || typeof value !== 'object') return value;
