@@ -150,14 +150,26 @@ export class DowntimeAuthorizationError extends Error {
 
 /**
  * Portable write locks on canonical wiki rows. Ordinary visibility/ownership UPDATEs
- * (including generic wiki endpoints) acquire these same database locks. A raw
- * no-op update of the non-key timestamp column acquires SQLite's writer lock
- * without changing updatedAt. Sorted IDs keep multi-page lock order stable.
+ * (including generic wiki endpoints) acquire these same database locks. SQLite
+ * does not consistently acquire a writer lock for a value-preserving UPDATE, so
+ * temporarily advance and restore updatedAt inside the transaction. Sorted IDs
+ * keep multi-page lock order stable without exposing a timestamp change.
  * PostgreSQL holds row locks; SQLite serializes database writers.
  */
 export async function lockDowntimeWikiPages(tx: Prisma.TransactionClient, campaignId: string, pageIds: string[]) {
-  for (const pageId of [...new Set(pageIds)].sort()) {
-    await tx.$executeRaw`UPDATE "WikiPage" SET "updatedAt" = "updatedAt" WHERE "id" = ${pageId} AND "campaignId" = ${campaignId}`;
+  const pages = await tx.wikiPage.findMany({
+    where: { campaignId, id: { in: [...new Set(pageIds)] } },
+    select: { id: true, updatedAt: true },
+    orderBy: { id: 'asc' },
+  });
+  for (const page of pages) {
+    // This must be an actual value change; a self-assignment is optimized away
+    // by newer SQLite builds and does not protect the authorization interval.
+    await tx.wikiPage.update({
+      where: { id: page.id },
+      data: { updatedAt: new Date(page.updatedAt.getTime() + 1) },
+    });
+    await tx.wikiPage.update({ where: { id: page.id }, data: { updatedAt: page.updatedAt } });
   }
 }
 
