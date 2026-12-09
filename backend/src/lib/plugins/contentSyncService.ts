@@ -3,6 +3,10 @@ import type { Prisma } from '../prismaClient.js';
 import { prisma } from '../prisma.js';
 import { CoreDomainEvents, dispatchDomainEvent, toWikiPageEventDto } from '../domainEvents/index.js';
 import { prismaJsonPath } from '../prismaJsonPath.js';
+import {
+  cleanupNormalizedInlineImages,
+  normalizeInlineImages,
+} from '../inlineImageNormalization.js';
 import type {
   ContentSyncCollectionDescriptor,
   ContentSyncListResult,
@@ -202,7 +206,18 @@ export class ContentSyncService {
     if (!descriptor) throw new ContentSyncError('INVALID', 'Unsupported collection');
     const supplied = fields.metadata && typeof fields.metadata === 'object' && !Array.isArray(fields.metadata) ? fields.metadata as Record<string, unknown> : {};
     const metadata: Record<string, unknown> = { ...supplied, ...(collection === 'session-notes' ? { isSessionAuthor: true } : { entityCategory: collection }), ...(collection === 'quests' && fields.questStatus ? { questStatus: fields.questStatus } : {}) };
-    const row = await prisma.wikiPage.create({ data: { campaignId: this.campaignId, title: name, templateType: collection === 'session-notes' ? 'SESSION_NOTE' : collection === 'quests' ? 'QUEST' : 'DEFAULT', visibility: 'DM_Only', blocks: bodyBlock(typeof fields.body === 'string' ? fields.body : '') as unknown as Prisma.InputJsonValue, metadata: metadata as Prisma.InputJsonValue, createdByUserId: actorUserId ?? null } });
+    const normalized = await normalizeInlineImages({
+      campaignId: this.campaignId,
+      document: bodyBlock(typeof fields.body === 'string' ? fields.body : ''),
+      uploadedByUserId: actorUserId,
+    });
+    let row;
+    try {
+      row = await prisma.wikiPage.create({ data: { campaignId: this.campaignId, title: name, templateType: collection === 'session-notes' ? 'SESSION_NOTE' : collection === 'quests' ? 'QUEST' : 'DEFAULT', visibility: 'DM_Only', blocks: normalized.document as Prisma.InputJsonValue, metadata: metadata as Prisma.InputJsonValue, createdByUserId: actorUserId ?? null } });
+    } catch (error) {
+      await cleanupNormalizedInlineImages(normalized.createdAssetIds);
+      throw error;
+    }
     await projectWikiMutation(row, 'create', actorUserId);
     return wikiResource(row, collection);
   }
@@ -230,7 +245,20 @@ export class ContentSyncService {
         ...(collection !== 'session-notes' && collection !== 'quests' ? { entityCategory: currentMeta.entityCategory } : {}),
         ...(collection === 'quests' && f.questStatus !== undefined ? { questStatus: f.questStatus } : {}),
       };
-      ({ count } = await prisma.wikiPage.updateMany({ where: { id, campaignId: this.campaignId, updatedAt: baseRevision }, data: { ...(typeof f.name === 'string' ? { title: f.name } : {}), ...(typeof f.body === 'string' ? { blocks: bodyBlock(f.body) as unknown as Prisma.InputJsonValue } : {}), metadata: nextMeta as Prisma.InputJsonValue } }));
+      const normalized = typeof f.body === 'string'
+        ? await normalizeInlineImages({
+          campaignId: this.campaignId,
+          document: bodyBlock(f.body),
+          uploadedByUserId: actorUserId,
+        })
+        : null;
+      try {
+        ({ count } = await prisma.wikiPage.updateMany({ where: { id, campaignId: this.campaignId, updatedAt: baseRevision }, data: { ...(typeof f.name === 'string' ? { title: f.name } : {}), ...(normalized ? { blocks: normalized.document as Prisma.InputJsonValue } : {}), metadata: nextMeta as Prisma.InputJsonValue } }));
+      } catch (error) {
+        await cleanupNormalizedInlineImages(normalized?.createdAssetIds ?? []);
+        throw error;
+      }
+      if (count === 0) await cleanupNormalizedInlineImages(normalized?.createdAssetIds ?? []);
     }
     const updated = await this.get(collection, id);
     if (count === 0) throw new ContentSyncError('CONFLICT', 'Resource changed since the supplied base revision', updated ?? undefined);

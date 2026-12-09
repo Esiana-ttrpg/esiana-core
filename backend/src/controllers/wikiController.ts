@@ -4742,20 +4742,42 @@ export async function updateSessionNotePage(
           },
         ];
 
-  const updated = await prisma.wikiPage.update({
-    where: { id: page.id },
-    data: {
-      ...(title !== undefined ? { title: title.trim().slice(0, 120) } : {}),
-      ...(content !== undefined ? { blocks: nextBlocks as any } : {}),
-    },
-    select: { id: true, title: true, updatedAt: true },
-  });
+  let normalizedInlineImages;
+  if (content !== undefined) {
+    try {
+      normalizedInlineImages = await normalizeInlineImages({
+        campaignId: ctx.campaignId,
+        document: nextBlocks,
+        uploadedByUserId: (req as AuthenticatedRequest).user?.id,
+      });
+    } catch (error) {
+      res.status(400).json({
+        error: error instanceof Error ? error.message : 'Unable to store embedded image.',
+      });
+      return;
+    }
+  }
+  const persistedBlocks = normalizedInlineImages?.document as Array<Record<string, unknown>> | undefined;
+  let updated;
+  try {
+    updated = await prisma.wikiPage.update({
+      where: { id: page.id },
+      data: {
+        ...(title !== undefined ? { title: title.trim().slice(0, 120) } : {}),
+        ...(persistedBlocks ? { blocks: persistedBlocks as any } : {}),
+      },
+      select: { id: true, title: true, updatedAt: true },
+    });
+  } catch (error) {
+    await cleanupNormalizedInlineImages(normalizedInlineImages?.createdAssetIds ?? []);
+    throw error;
+  }
 
   if (content !== undefined) {
     await syncWikiLinksForSourcePage(prisma, {
       campaignId: ctx.campaignId,
       sourcePageId: page.id,
-      blocks: nextBlocks,
+      blocks: persistedBlocks ?? nextBlocks,
       actorUserId: (req as AuthenticatedRequest).user?.id,
       emitEvents: true,
       previousBlocks: page.blocks,
@@ -4787,7 +4809,7 @@ export async function updateSessionNotePage(
       entityId: updated.id,
       entityName: updated.title,
       parentId: page.parentId,
-      newBlocks: nextBlocks,
+      newBlocks: persistedBlocks ?? nextBlocks,
       previousBlocks: page.blocks,
     });
   }
