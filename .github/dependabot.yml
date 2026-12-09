@@ -4,6 +4,8 @@ updates:
   # ---------------------------------------------------------------------------
   # npm
   # ---------------------------------------------------------------------------
+  # This is also the pnpm updater. Dependabot reads packageManager to select
+  # pnpm 12 when it regenerates pnpm-lock.yaml; it does not update that pin.
   - package-ecosystem: npm
     directory: "/"
 

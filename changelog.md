@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Updated the Node 26 toolchain to pnpm 12.27.0, including Docker and contributor setup.
+
 ### Added
 
 - Incremental campaign backups with content fingerprints, optional archive sharding, and restore from a full backup plus its delta chain. Full ZIP exports remain the default and stay compatible with `esiana-campaign-backup-v2`.

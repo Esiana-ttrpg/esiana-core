@@ -4,10 +4,10 @@ WORKDIR /app
 # Build the production SQLite driver when a prebuilt binary is unavailable.
 RUN apk add --no-cache python3 make g++
 
-# Node 26 images no longer bundle Corepack; pin pnpm to packageManager.
-RUN npm install -g pnpm@9.15.9
+# Node 26 images no longer bundle Corepack; keep this in sync with packageManager.
+RUN npm install -g pnpm@12.27.0
 
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY backend/package.json backend/
 COPY frontend/package.json frontend/
 COPY packages/ssrf-guard/package.json packages/ssrf-guard/
@@ -29,18 +29,6 @@ RUN pnpm --filter @esiana/backend deploy --prod /prod/backend
 
 RUN set -eux; \
   DEPLOY=/prod/backend; \
-  mkdir -p "${DEPLOY}/node_modules/.bin"; \
-  cp -a node_modules/prisma "${DEPLOY}/node_modules/"; \
-  cp -a node_modules/.bin/prisma "${DEPLOY}/node_modules/.bin/prisma"; \
-  # Retain CLI engine artifacts until migrate deploy is proven unused without them.
-  if [ -d node_modules/@prisma/engines ]; then \
-    mkdir -p "${DEPLOY}/node_modules/@prisma"; \
-    cp -a node_modules/@prisma/engines "${DEPLOY}/node_modules/@prisma/"; \
-  fi; \
-  # prisma.config.ts is required for Prisma ORM v7 CLI (migrate deploy).
-  if [ ! -f "${DEPLOY}/prisma.config.ts" ] && [ -f backend/prisma.config.ts ]; then \
-    cp -a backend/prisma.config.ts "${DEPLOY}/prisma.config.ts"; \
-  fi; \
   cd "${DEPLOY}"; \
   node_modules/.bin/prisma generate; \
   node_modules/.bin/prisma --version; \

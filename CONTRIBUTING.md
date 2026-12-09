@@ -52,7 +52,7 @@ Start there once you've chosen an issue to work on.
 
 ### Package manager
 
-Esiana uses **pnpm only**. Enable it via Corepack (`corepack enable`) — the required version is pinned in root `package.json` (`packageManager`).
+Esiana uses **pnpm only**. Node 26 does not bundle Corepack; install the version pinned in root `package.json` (`packageManager`) with `npm install --global pnpm@12.27.0`.
 
 - Run `pnpm install` at the repo root — never `npm install`
 - Commit `pnpm-lock.yaml` when dependencies change; do not commit `package-lock.json`
