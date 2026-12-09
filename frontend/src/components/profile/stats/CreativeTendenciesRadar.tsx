@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { useMemo, useState } from 'react';
 import type { PersonalArchetypeId, PersonalArchetypes, StatsCategory } from '@shared/statsTypes';
 import { PERSONAL_ARCHETYPE_IDS } from '@shared/statsTypes';
@@ -70,7 +71,7 @@ function wedgePath(
 
 function buildAxisPoints(
   archetypes: PersonalArchetypes,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
   size: number,
   radius: number,
 ): AxisPoint[] {
@@ -128,7 +129,7 @@ export function CreativeTendenciesRadar({
   previousArchetypes?: PersonalArchetypes | null;
   currentPeriodLabel?: string | null;
   previousPeriodLabel?: string | null;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   const [activeId, setActiveId] = useState<PersonalArchetypeId | null>(null);
   const size = 320;

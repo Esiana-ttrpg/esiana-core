@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { Link } from 'react-router-dom';
 import type {
   CartographyThumbnail,
@@ -59,7 +60,7 @@ export function MostWorkedOnGallery({
 }: {
   visualizations: WritingVisualizations | null | undefined;
   mapThumbnails: CartographyThumbnail[];
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   const pages = pagesFromVisualizations(visualizations);
 

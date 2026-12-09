@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { MetricValue } from '@shared/metricValue';
 import { readMetricAmount } from '@shared/metricValue';
 import { formatCompactCount } from '@/lib/metricDisplayPolicy';
@@ -11,7 +12,7 @@ export type FormattedMetric = {
 export function formatMetricValue(
   value: MetricValue | undefined,
   locale: string,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
 ): FormattedMetric {
   if (!value || value.status === 'unavailable') {
     return {

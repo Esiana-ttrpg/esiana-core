@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -511,7 +512,7 @@ function HourlyActivityPanel({
   previousPeriodLabel?: string | null;
   showAllHours: boolean;
   onToggleAllHours: () => void;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   const buckets = visualizations.hourly.map((bucket) => {
     const prior = previousVisualizations?.hourly.find((row) => row.hour === bucket.hour);

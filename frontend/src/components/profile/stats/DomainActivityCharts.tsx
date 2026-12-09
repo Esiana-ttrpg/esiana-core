@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { Link } from 'react-router-dom';
 import type {
   CartographyDomainStats,
@@ -25,7 +26,7 @@ export function WorldbuildingActivityChart({
 }: {
   rows: WorldbuildingDomainStats[];
   locale: string;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   const chartRows = rows.filter(
     (row) =>
@@ -75,7 +76,7 @@ export function CartographyActivityChart({
   rows: CartographyDomainStats[];
   thumbnails: CartographyThumbnail[];
   locale: string;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   if (rows.length === 0) {
     return <StatsEmptyState message={t('profile.creatorstats.cartographyEmpty')} />;
@@ -151,7 +152,7 @@ export function ParticipationBreakdownTable({
   rows: ParticipationDomainStats[];
   history: ParticipationHistoryEntry[];
   locale: string;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   return (
     <div className="space-y-4">

@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { MetricValue } from '@shared/metricValue';
 import { FOCAL_ELEVATED_CLASS, TYPE_META_CLASS } from '@/lib/surfaceLayout';
 import { formatMetricValue } from './statsMetricFormat';
@@ -16,7 +17,7 @@ export function StatsMetricCard({
   /** @deprecated Kept for call-site compatibility; no longer drives accents. */
   category?: string;
   locale: string;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
   displayOverride?: string;
 }) {
   const formatted = formatMetricValue(value, locale, t);
