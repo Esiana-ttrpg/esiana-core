@@ -40,6 +40,10 @@ import {
 import { ensureQuickAccessCategoryTitle } from '../lib/ensureQuickAccessCategoryTitle.js';
 import { ensureRemoveLegacyDashboardWikiPage } from '../lib/ensureRemoveLegacyDashboardWikiPage.js';
 import { normalizeEntityCategoryKey } from '../lib/entityCategoryKeys.js';
+import {
+  cleanupNormalizedInlineImages,
+  normalizeInlineImages,
+} from '../lib/inlineImageNormalization.js';
 import { readEntityCategoryFromMetadata } from '../../../shared/wikiTemplateType.js';
 import { resolveLiveCreateWikiPageKind } from '../lib/resolveLiveCreateWikiPageKind.js';
 import {
@@ -1217,6 +1221,22 @@ export async function createWikiPage(
     templateType: interceptedTemplateType,
   });
 
+  let createdInlineImageAssetIds: string[] = [];
+  try {
+    const normalizedInlineImages = await normalizeInlineImages({
+      campaignId: ctx.campaignId,
+      document: resolvedBlocks,
+      uploadedByUserId: req.user?.id,
+    });
+    resolvedBlocks = normalizedInlineImages.document as Array<Record<string, unknown>>;
+    createdInlineImageAssetIds = normalizedInlineImages.createdAssetIds;
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'Unable to store embedded image.',
+    });
+    return;
+  }
+
   let page;
   try {
     page = await prisma.$transaction(async tx => {
@@ -1248,6 +1268,7 @@ export async function createWikiPage(
       return tx.wikiPage.findUniqueOrThrow({ where: { id: createdPage.id }, select: wikiPageSelect });
     });
   } catch (error) {
+    await cleanupNormalizedInlineImages(createdInlineImageAssetIds);
     if (error instanceof EraError || error instanceof ChronologyWorkspaceError) { res.status(error.status).json({ error: error.message }); return; }
     throw error;
   }
@@ -2151,17 +2172,37 @@ export async function updateWikiPageLayout(
     return;
   }
 
-  const updatedPage = await prisma.wikiPage.update({
-    where: { id: page.id },
-    data: {
-      blocks: normalizedLayoutBlocks.blocks as any,
-    },
-    select: {
-      blocks: true,
-      templateType: true,
-      updatedAt: true,
-    },
-  });
+  let normalizedInlineImages;
+  try {
+    normalizedInlineImages = await normalizeInlineImages({
+      campaignId: ctx.campaignId,
+      document: normalizedLayoutBlocks.blocks,
+      uploadedByUserId: req.user?.id,
+    });
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'Unable to store embedded image.',
+    });
+    return;
+  }
+
+  let updatedPage;
+  try {
+    updatedPage = await prisma.wikiPage.update({
+      where: { id: page.id },
+      data: {
+        blocks: normalizedInlineImages.document as any,
+      },
+      select: {
+        blocks: true,
+        templateType: true,
+        updatedAt: true,
+      },
+    });
+  } catch (error) {
+    await cleanupNormalizedInlineImages(normalizedInlineImages.createdAssetIds);
+    throw error;
+  }
 
   await syncWikiLinksForSourcePage(prisma, {
     campaignId: ctx.campaignId,

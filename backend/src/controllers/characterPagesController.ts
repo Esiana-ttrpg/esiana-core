@@ -8,6 +8,10 @@ import { canManageNotebooksFromActor, hasElevatedNarrativeView } from '../lib/ac
 import type { CampaignMemberRole } from '../types/domain.js';
 import { validateWikiBlocksAssetReferences } from '../lib/assetReferenceValidation.js';
 import { toInputJsonValue } from '../lib/inputJsonValue.js';
+import {
+  cleanupNormalizedInlineImages,
+  normalizeInlineImages,
+} from '../lib/inlineImageNormalization.js';
 import { listEnabledCampaignCharacterPageDefinitions } from '../lib/campaignPlugins.js';
 import {
   ENTITY_SHELL_CORE_PAGES,
@@ -565,11 +569,28 @@ export async function updateCharacterPageBlocks(req: CampaignScopedRequest, res:
     res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid asset reference' });
     return;
   }
-  const updated = await characterDb.characterPageTab.update({
-    where: { id: loaded.row.id },
-    data: { blocks: toInputJsonValue(blocks) },
-    include: { pluginState: true },
-  });
+  let normalized;
+  try {
+    normalized = await normalizeInlineImages({
+      campaignId: req.campaign!.campaignId,
+      document: blocks,
+      uploadedByUserId: req.user?.id,
+    });
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Unable to store embedded image.' });
+    return;
+  }
+  let updated;
+  try {
+    updated = await characterDb.characterPageTab.update({
+      where: { id: loaded.row.id },
+      data: { blocks: toInputJsonValue(normalized.document) },
+      include: { pluginState: true },
+    });
+  } catch (error) {
+    await cleanupNormalizedInlineImages(normalized.createdAssetIds);
+    throw error;
+  }
   res.json({ page: serializeStoredTab(updated, true) });
 }
 
