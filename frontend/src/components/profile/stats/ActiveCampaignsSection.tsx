@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { Link } from 'react-router-dom';
 import type { ActiveCampaignSummary, PersonalStatisticsRangeMode } from '@shared/statsTypes';
 import { buildCampaignGradientStyle } from '@/lib/campaignCardPresentation';
@@ -22,7 +23,7 @@ export function ActiveCampaignsSection({
 }: {
   campaigns: ActiveCampaignSummary[];
   rangeMode: PersonalStatisticsRangeMode;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   if (campaigns.length === 0) return null;
 

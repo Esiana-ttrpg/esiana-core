@@ -37,7 +37,8 @@ export function translateSidebarZoneHeader(
   zone: keyof typeof ZONE_HEADER_KEYS,
   storedLabel?: string,
 ): string {
-  const key = ZONE_HEADER_KEYS[zone];
+  // Use a string lookup so i18next's exists() guard doesn't brand a union of keys.
+  const key: string = ZONE_HEADER_KEYS[zone];
   if (i18n.exists(key)) return i18n.t(key);
   return storedLabel ?? zone.toUpperCase();
 }

@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type {
   ConditionDiagnostic,
   PlanState,
@@ -12,13 +13,10 @@ import type {
 } from '../../../shared/journalPublication';
 
 /**
- * Loose translate signature compatible with react-i18next's `t`. The evaluator
- * emits machine-stable snake_case token keys; we key off the diagnostic's
+ * The evaluator emits machine-stable snake_case token keys; we key off the diagnostic's
  * criterion kind / missing reason and map to validated camelCase i18n keys
  * (the notification-label pattern), then interpolate the evaluator's params.
  */
-type TranslateFn = (key: string, params?: Record<string, unknown>) => string;
-
 const CRITERIA_KEY: Record<ReleaseCriteriaKind, string> = {
   session_number_at_least: 'journal.criteria.sessionNumberAtLeast',
   session_completed: 'journal.criteria.sessionCompleted',
@@ -75,7 +73,7 @@ const READINESS_KEY: Record<ContentReadiness, string> = {
 };
 
 /** Render one leaf diagnostic into a plain-language sentence. */
-export function renderReleaseDiagnostic(diagnostic: ConditionDiagnostic, t: TranslateFn): string {
+export function renderReleaseDiagnostic(diagnostic: ConditionDiagnostic, t: TFunction): string {
   if (diagnostic.outcome === 'missing') {
     const reason: ReleaseMissingReason = diagnostic.missingReason ?? 'unresolved';
     const label =
@@ -87,19 +85,19 @@ export function renderReleaseDiagnostic(diagnostic: ConditionDiagnostic, t: Tran
   return t(CRITERIA_KEY[diagnostic.criteria.kind], diagnostic.message.params ?? {});
 }
 
-export function translatePublicationType(type: JournalPublicationType, t: TranslateFn): string {
+export function translatePublicationType(type: JournalPublicationType, t: TFunction): string {
   return t(TYPE_KEY[type] ?? 'journal.types.notice');
 }
 
-export function translatePerceivedState(state: PerceivedPlannerState, t: TranslateFn): string {
+export function translatePerceivedState(state: PerceivedPlannerState, t: TFunction): string {
   return t(PERCEIVED_STATE_KEY[state]);
 }
 
-export function translateContentReadiness(readiness: ContentReadiness, t: TranslateFn): string {
+export function translateContentReadiness(readiness: ContentReadiness, t: TFunction): string {
   return t(READINESS_KEY[readiness]);
 }
 
-export function translateGroupOperator(operator: ReleaseGroupOperator, t: TranslateFn): string {
+export function translateGroupOperator(operator: ReleaseGroupOperator, t: TFunction): string {
   return t(operator === 'ANY' ? 'journal.diag.groupAny' : 'journal.diag.groupAll');
 }
 
@@ -114,7 +112,7 @@ export function journalStateSummary(
   planState: PlanState,
   unmetCount: number,
   contentReady: boolean,
-  t: TranslateFn,
+  t: TFunction,
 ): string {
   switch (planState) {
     case 'ready':

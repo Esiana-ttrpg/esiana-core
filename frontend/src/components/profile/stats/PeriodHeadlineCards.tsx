@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { PersonalStatisticsResponse } from '@shared/statsTypes';
 import { readMetricAmount } from '@shared/metricValue';
 import { formatCompactCount } from '@/lib/metricDisplayPolicy';
@@ -12,7 +13,7 @@ import { formatMetricValue } from './statsMetricFormat';
 function comparisonLabel(
   comparison: PeriodComparison,
   previousShortLabel: string | null,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
 ): { text: string; tone: 'up' | 'down' | 'neutral' } | null {
   if (comparison.kind === 'same') return null;
   if (comparison.kind === 'first') {
@@ -57,7 +58,7 @@ export function PeriodHeadlineCards({
   current: PersonalStatisticsResponse;
   previous: PersonalStatisticsResponse | null;
   locale: string;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   if (current.range.mode === 'all_time') {
     return null;

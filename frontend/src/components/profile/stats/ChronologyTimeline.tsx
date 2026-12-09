@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { ChronologyDomainStats } from '@shared/statsTypes';
 import { readMetricAmount } from '@shared/metricValue';
 import { formatMetricValue } from './statsMetricFormat';
@@ -10,7 +11,7 @@ export function ChronologyTimeline({
 }: {
   rows: ChronologyDomainStats[];
   locale: string;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   if (rows.length === 0) {
     return <StatsEmptyState message={t('profile.creatorstats.chronologyEmpty')} />;

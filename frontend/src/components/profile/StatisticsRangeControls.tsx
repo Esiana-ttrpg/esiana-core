@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { PersonalStatisticsRangeMode } from '@shared/statsTypes';
 
 export type StatisticsRangeSelection = {
@@ -40,7 +41,7 @@ export function StatisticsRangeControls({
 }: {
   selection: StatisticsRangeSelection;
   onChange: (next: StatisticsRangeSelection) => void;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   const setMode = (mode: PersonalStatisticsRangeMode) => {
     if (mode === 'custom') {
