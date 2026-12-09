@@ -15,6 +15,7 @@ import { deleteAssetRecordFiles } from './assetFiles.js';
 import { parseMarkdownFrontMatter } from './markdownFrontMatter.js';
 import {
   createBackgroundTask,
+  getBackgroundTask,
   updateBackgroundTask,
 } from './taskRegistry.js';
 import {
@@ -399,6 +400,15 @@ export async function processCampaignBackupRestore(
           progress: 0,
           abortable: false,
         });
+  const taskMeta = opts?.taskId ? getBackgroundTask(opts.taskId)?.meta : undefined;
+  const backupAssetId = typeof taskMeta?.backupZipAssetId === 'string'
+    ? taskMeta.backupZipAssetId
+    : undefined;
+  const sourceUploads = Array.isArray(taskMeta?.sourceUploads)
+    ? taskMeta.sourceUploads.filter((entry): entry is { id: string; assetId: string } =>
+      Boolean(entry) && typeof (entry as { id?: unknown }).id === 'string'
+        && typeof (entry as { assetId?: unknown }).assetId === 'string')
+    : [];
 
   let staged: StagedBackupZip | undefined;
   try {
@@ -406,6 +416,7 @@ export async function processCampaignBackupRestore(
 
     const backupAsset = await prisma.asset.findFirst({
       where: {
+        ...(backupAssetId ? { id: backupAssetId } : {}),
         campaignId,
         type: 'campaign-backup-zip',
       },
@@ -423,6 +434,7 @@ export async function processCampaignBackupRestore(
     const manifestRaw = await zip.file('manifest.json')?.async('string');
     if (!manifestRaw) throw new Error('Backup manifest.json is missing');
     const manifest = parseManifest(JSON.parse(manifestRaw));
+    const restoredFromDifferentCampaign = manifest.campaign.id !== campaignId;
 
     updateBackgroundTask(task.id, { progress: 10 });
 
@@ -763,17 +775,105 @@ export async function processCampaignBackupRestore(
       taskId: opts?.taskId,
       kind: 'restore',
     });
+
+    // The queued restore reads the copied staging archive, never the upload
+    // sources.  Retire those sources only after the restore has completed so
+    // a failed restore remains retryable.
+    if (sourceUploads.length) {
+      try {
+        const sourcePaths = await prisma.$transaction(async (tx) => {
+          const paths: string[] = [];
+          for (const source of sourceUploads) {
+            const asset = await tx.asset.findFirst({
+              where: { id: source.assetId, campaignId },
+              select: { url: true },
+            });
+            const consumed = await tx.assetUploadSession.updateMany({
+              where: { id: source.id, status: 'restoring', assetId: source.assetId },
+              data: { status: 'consumed', assetId: null },
+            });
+            if (!consumed.count) throw new Error('Backup upload changed during restore');
+            if (asset) {
+              paths.push(path.join(env.uploadsDir, path.basename(asset.url)));
+              await tx.asset.delete({ where: { id: source.assetId } });
+            }
+          }
+          return paths;
+        });
+        await Promise.all(sourcePaths.map((sourcePath) => fs.unlink(sourcePath).catch(() => {})));
+      } catch (sourceCleanupError) {
+        updateBackgroundTask(task.id, {
+          metaMerge: {
+            sourceCleanupError: sourceCleanupError instanceof Error
+              ? sourceCleanupError.message
+              : 'Unable to clean up consumed backup uploads',
+          },
+        });
+      }
+    }
+
+    try {
+      const { claimExportSnapshotGeneration, publishCampaignBackupBaseline } = await import('./campaignBackupBaseline.js');
+      if (restoredFromDifferentCampaign) {
+        await prisma.$transaction([
+          prisma.campaignBackupBaseline.deleteMany({ where: { campaignId } }),
+          prisma.campaign.update({
+            where: { id: campaignId },
+            data: { backupSnapshotGeneration: { increment: 1 } },
+          }),
+        ]);
+      } else {
+        const fingerprintFile = zip.file('sovereign/fingerprints.json');
+        if (fingerprintFile) {
+          const { parseFingerprintInventory } = await import('./campaignExport/fingerprints.js');
+          const fingerprints = parseFingerprintInventory(JSON.parse(await fingerprintFile.async('string')));
+          const snapshotGeneration = await claimExportSnapshotGeneration(campaignId);
+          await publishCampaignBackupBaseline({
+            campaignId,
+            exportId: fingerprints.exportId,
+            chainId: manifest.chainId ?? fingerprints.exportId,
+            exportedAt: new Date(),
+            snapshotGeneration,
+            fingerprints: { ...fingerprints, campaignId },
+          });
+        }
+      }
+    } catch (baselineError) {
+      updateBackgroundTask(task.id, {
+        metaMerge: {
+          baselinePublicationError: baselineError instanceof Error
+            ? baselineError.message
+            : 'Unable to update backup baseline',
+        },
+      });
+    }
+
   } catch (error) {
-    updateBackgroundTask(task.id, {
-      status: 'FAILED',
-      errorMessage:
-        error instanceof Error ? error.message : 'Campaign backup restore failed',
-    });
+    const errorMessage = error instanceof Error ? error.message : 'Campaign backup restore failed';
+    try {
+      await Promise.all(sourceUploads.map((source) => prisma.assetUploadSession.updateMany({
+        where: { id: source.id, status: 'restoring', assetId: source.assetId },
+        data: { status: 'complete' },
+      })));
+    } catch (resetError) {
+      try {
+        updateBackgroundTask(task.id, {
+          metaMerge: {
+            sourceResetError: resetError instanceof Error
+              ? resetError.message
+              : 'Unable to reset backup upload for retry',
+          },
+        });
+      } catch {
+        // Preserve the original restore error even if task metadata is unavailable.
+      }
+    }
+    updateBackgroundTask(task.id, { status: 'FAILED', errorMessage });
     await notifyImportTaskFailed({
       campaignId,
       taskId: opts?.taskId,
       kind: 'restore',
-      message: error instanceof Error ? error.message : 'Campaign backup restore failed',
+      message: errorMessage,
     });
     throw error;
   } finally { await staged?.close(); }

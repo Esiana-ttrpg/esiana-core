@@ -80,6 +80,8 @@ export function evaluateAssetAccess(
   } else if (!role) {
     // Non-map assets require campaign membership — container discoverability alone is insufficient.
     return { ok: false, status: 403, message: 'Forbidden: campaign membership required' };
+  } else if (!canViewMapAsset(asset.visibility, role)) {
+    return { ok: false, status: 404, message: 'Asset not found' };
   }
 
   let variant = parseAssetVariant(variantInput);

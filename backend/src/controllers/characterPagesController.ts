@@ -8,6 +8,12 @@ import { canManageNotebooksFromActor, hasElevatedNarrativeView } from '../lib/ac
 import type { CampaignMemberRole } from '../types/domain.js';
 import { validateWikiBlocksAssetReferences } from '../lib/assetReferenceValidation.js';
 import { toInputJsonValue } from '../lib/inputJsonValue.js';
+import {
+  cleanupNormalizedInlineImages,
+  InlineImageNormalizationError,
+  normalizeInlineImages,
+} from '../lib/inlineImageNormalization.js';
+import { isActiveStorageUnavailableError, storageUnavailableStatusPayload } from '../lib/storageUploadErrors.js';
 import { listEnabledCampaignCharacterPageDefinitions } from '../lib/campaignPlugins.js';
 import {
   ENTITY_SHELL_CORE_PAGES,
@@ -565,11 +571,37 @@ export async function updateCharacterPageBlocks(req: CampaignScopedRequest, res:
     res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid asset reference' });
     return;
   }
-  const updated = await characterDb.characterPageTab.update({
-    where: { id: loaded.row.id },
-    data: { blocks: toInputJsonValue(blocks) },
-    include: { pluginState: true },
-  });
+  let normalized;
+  try {
+    normalized = await normalizeInlineImages({
+      campaignId: req.campaign!.campaignId,
+      document: blocks,
+      uploadedByUserId: req.user?.id,
+      visibility: loaded.row.visibility ?? loaded.access.page.visibility,
+    });
+  } catch (error) {
+    if (isActiveStorageUnavailableError(error)) {
+      const payload = storageUnavailableStatusPayload(error);
+      res.status(payload.status).json(payload.body);
+      return;
+    }
+    if (error instanceof InlineImageNormalizationError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    throw error;
+  }
+  let updated;
+  try {
+    updated = await characterDb.characterPageTab.update({
+      where: { id: loaded.row.id },
+      data: { blocks: toInputJsonValue(normalized.document) },
+      include: { pluginState: true },
+    });
+  } catch (error) {
+    await cleanupNormalizedInlineImages(normalized.createdAssetIds);
+    throw error;
+  }
   res.json({ page: serializeStoredTab(updated, true) });
 }
 

@@ -1,13 +1,16 @@
 import type { Prisma } from '../lib/prismaClient.js';
 import type { Response } from 'express';
+import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { authorizeAdminBackup } from '../lib/adminBackupAuthorization.js';
 import type { AuthenticatedRequest } from '../middleware/auth.js';
 import { prisma } from '../lib/prisma.js';
 import { deleteCampaignAssetFiles } from '../lib/assetFiles.js';
-import { buildFullCampaignBundle } from '../lib/campaignBackup.js';
-import { buildSovereignExport } from '../lib/campaignExport/buildSovereignExport.js';
-import { streamCampaignBackupZip } from '../lib/campaignExport/buildCampaignBackupZip.js';
+import { runCampaignExportJob } from '../lib/campaignExportJob.js';
+import { buildImportStagingAssetData } from '../lib/importStagingRetention.js';
+import { env } from '../config/env.js';
 import {
   buildFileSizeFields,
   sumAssetUrlBytes,
@@ -226,40 +229,59 @@ export async function downloadAdminCampaignBackup(
 
   try { authorizeAdminBackup(req, campaignId); }
   catch { res.status(403).json({ error: 'System administrator permission is required for administrative backups' }); return; }
-  const sovereignExport = await buildSovereignExport(campaignId, 'full');
-  if (!sovereignExport) {
-    res.status(404).json({ error: 'Campaign not found' });
-    return;
-  }
 
-  const fullBundle = await buildFullCampaignBundle(campaignId);
-  if (!fullBundle) {
-    res.status(404).json({ error: 'Campaign not found' });
-    return;
-  }
-
-  const files = [
-    ...sovereignExport.files,
-    {
-      path: 'esiana/campaign.json',
-      content: JSON.stringify(fullBundle, null, 2),
-    },
-  ];
-
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const safeSlug = campaign.handle.replace(/[^a-z0-9-]+/gi, '-');
-  const filename = `esiana-campaign-${safeSlug}-${stamp}.zip`;
-
+  const shard = req.query.shard === '1' || req.query.shard === 'true';
   appendSystemLog(
     'info',
     `Campaign full backup started: ${campaign.name} (${campaign.id})`,
   );
 
+  let outputPaths: string[] = [];
+  const stagedAssetIds: string[] = [];
   try {
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    await pipeline(streamCampaignBackupZip(files), res);
+    const result = await runCampaignExportJob({
+      campaignId,
+      handle: campaign.handle,
+      exportKind: 'full',
+      mode: 'full',
+      shard,
+      publishBaseline: false,
+    });
+    outputPaths = result.filesWritten;
+    if (!shard && result.filesWritten.length === 1) {
+      const filePath = result.filesWritten[0]!;
+      const filename = path.basename(filePath);
+      const stat = await fs.stat(filePath);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', String(stat.size));
+      await pipeline(createReadStream(filePath), res);
+      await fs.unlink(filePath).catch(() => {});
+      return;
+    }
+
+    const assets = [];
+    for (const filePath of result.filesWritten) {
+      assets.push(await prisma.asset.create({
+        data: buildImportStagingAssetData({
+          campaignId,
+          url: `/uploads/${path.basename(filePath)}`,
+          type: 'admin-campaign-export-zip',
+        }) as never,
+      }));
+      stagedAssetIds.push(assets.at(-1)!.id);
+    }
+    res.json({
+      exportId: result.exportId,
+      downloads: assets.map((asset, index) => ({
+        assetId: asset.id,
+        filename: result.downloadNames[index],
+        url: `/api/admin/campaigns/${campaignId}/backup/download/${asset.id}`,
+      })),
+    });
   } catch (err) {
+    await prisma.asset.deleteMany({ where: { id: { in: stagedAssetIds } } }).catch(() => {});
+    await Promise.all(outputPaths.map((filePath) => fs.unlink(filePath).catch(() => {})));
     appendSystemLog(
       'error',
       `Campaign backup stream failed: ${err instanceof Error ? err.message : 'unknown error'}`,
@@ -267,6 +289,40 @@ export async function downloadAdminCampaignBackup(
     if (!res.headersSent) {
       res.status(500).json({ error: 'Unable to generate campaign backup' });
     }
+  }
+}
+
+export async function downloadAdminCampaignExportAsset(
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> {
+  const campaignId = String(req.params.campaignId ?? '');
+  const assetId = String(req.params.assetId ?? '');
+  try { authorizeAdminBackup(req, campaignId); }
+  catch { res.status(403).json({ error: 'System administrator permission is required for administrative backups' }); return; }
+
+  const asset = await prisma.asset.findFirst({
+    where: { id: assetId, campaignId, type: 'admin-campaign-export-zip' },
+  });
+  if (!asset) {
+    res.status(404).json({ error: 'Export not found' });
+    return;
+  }
+  if (asset.expiresAt && asset.expiresAt.getTime() <= Date.now()) {
+    res.status(410).json({ error: 'Export has expired' });
+    return;
+  }
+
+  const filename = path.basename(asset.url);
+  const filePath = path.join(env.uploadsDir, filename);
+  try {
+    const stat = await fs.stat(filePath);
+    res.setHeader('Content-Type', filename.endsWith('.json') ? 'application/json' : 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(stat.size));
+    await pipeline(createReadStream(filePath), res);
+  } catch {
+    res.status(404).json({ error: 'Export file missing on server' });
   }
 }
 

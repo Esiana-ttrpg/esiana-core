@@ -427,6 +427,9 @@ import {
 import {
   downloadCampaignBackup,
   downloadCampaignExportAsset,
+  getCampaignBackupBaseline,
+  importCampaignMarkdownZip,
+  inspectCampaignBackupUploads,
   restoreCampaignBackup,
   startAsyncCampaignBackup,
 } from '../controllers/campaignBackupController.js';
@@ -1165,11 +1168,24 @@ campaignScopedRouter.get('/world-stats', getCampaignWorldStats);
 campaignScopedRouter.get('/capacity-hint', getCampaignCapacityHint);
 campaignScopedRouter.get('/files', getCampaignFiles);
 campaignScopedRouter.get('/backup', requireGamemasterSettings, rateLimitPolicy('expensive'), downloadCampaignBackup);
+campaignScopedRouter.get('/backup/baseline', requireGamemasterSettings, rateLimitPolicy('expensive'), getCampaignBackupBaseline);
 campaignScopedRouter.post(
   '/backup/async',
   requireGamemasterSettings,
   rateLimitPolicy('expensive'),
   startAsyncCampaignBackup,
+);
+campaignScopedRouter.post(
+  '/backup/inspect',
+  requireGamemasterSettings,
+  rateLimitPolicy('expensive'),
+  inspectCampaignBackupUploads,
+);
+campaignScopedRouter.post(
+  '/backup/import-zip',
+  requireGamemasterSettings,
+  rateLimitPolicy('expensive'),
+  importCampaignMarkdownZip,
 );
 campaignScopedRouter.get(
   '/backup/download/:assetId',

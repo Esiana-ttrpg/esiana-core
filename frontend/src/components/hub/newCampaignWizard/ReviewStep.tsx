@@ -158,7 +158,7 @@ export function ReviewStep({
           {payload.imports.folderMappings.length > 0 ? (
             <p>{payload.imports.folderMappings.length} import folders mapped</p>
           ) : null}
-          {payload.imports.markdownZipFile || payload.imports.backupZipFile ? (
+          {payload.imports.markdownZipFile || payload.imports.backupZipFile || payload.imports.backupChainFiles.length ? (
             <p>Import file attached</p>
           ) : null}
           {payload.imports.calendarConfigFile ? (

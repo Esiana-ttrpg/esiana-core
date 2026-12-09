@@ -9,6 +9,7 @@ import {
   fetchNotificationCapabilities,
   fetchNotifications,
   fetchUnreadNotificationCount,
+  downloadNotificationExportParts,
   markAllNotificationsRead,
   markNotificationRead,
   resolveNotificationHref,
@@ -123,6 +124,7 @@ export function NotificationBell({
       setUnreadCount((value) => Math.max(0, value - 1));
     }
     setOpen(false);
+    if (notification.type === 'EXPORT_READY' && downloadNotificationExportParts(notification.metadata)) return;
     const href = resolveNotificationHref(notification.linkUrl);
     if (!href) return;
     if (href.includes('/backup/download/')) {

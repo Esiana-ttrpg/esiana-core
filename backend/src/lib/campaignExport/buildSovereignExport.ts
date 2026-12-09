@@ -12,8 +12,10 @@ import {
   isFolderOnlyWikiPage,
   wikiPageToMarkdown,
 } from './wikiPageToMarkdown.js';
+import { randomUUID } from 'node:crypto';
 import {
   CAMPAIGN_BACKUP_FORMAT,
+  FINGERPRINTS_PATH,
   type CampaignBackupExportKind,
   type SovereignExportFile,
   type SovereignExportResult,
@@ -29,7 +31,12 @@ import {
   SOVEREIGN_KNOWLEDGE_PATH,
 } from './sovereignKnowledge.js';
 
-const SKIP_ASSET_TYPES = new Set(['campaign-import-zip', 'campaign-backup-zip', 'campaign-export-zip']);
+const SKIP_ASSET_TYPES = new Set([
+  'campaign-import-zip',
+  'campaign-backup-zip',
+  'campaign-export-zip',
+  'admin-campaign-export-zip',
+]);
 
 function mediaFilenameForAsset(assetId: string, originalUrl: string): string {
   const ext = path.extname(uploadFilenameFromUrl(originalUrl) ?? originalUrl) || '.bin';
@@ -251,11 +258,16 @@ export async function buildSovereignExport(
   }
   for (const [filename, openStream] of mediaStreams) files.push({ path: `sovereign/media/${filename}`, content: '', openStream });
 
+  const exportId = randomUUID();
   const manifest = {
     // Audio metadata is a separate, additive manifest entry for legacy backup compatibility.
     format: CAMPAIGN_BACKUP_FORMAT,
     exportKind,
     exportedAt: new Date().toISOString(),
+    exportId,
+    parentExportId: null,
+    chainId: exportId,
+    fingerprintsPath: FINGERPRINTS_PATH,
     campaign: {
       id: campaign.id,
       name: campaign.name,

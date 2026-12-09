@@ -125,6 +125,38 @@ test('session audio: resumable uploads, private ranges, chapters, transcripts, p
         }
       } finally { await prisma.audioSettings.update({ where: { id: 'GLOBAL_AUDIO' }, data: { maxCampaignBytes: global.maxCampaignBytes } }); }
     });
+    await t.test('cancellation does not overwrite a concurrent completed or restoring upload', async () => {
+      const finalStatuses = ['complete', 'restoring', 'consumed'] as const;
+      const delegate = prisma.assetUploadSession as unknown as {
+        updateMany: (args: { where: { id?: string }; data: { status: string } }) => Promise<{ count: number }>;
+      };
+      const updateMany = delegate.updateMany.bind(prisma.assetUploadSession);
+      for (const finalStatus of finalStatuses) {
+        const upload = await prisma.assetUploadSession.create({
+          data: { campaignId: campaign.id, recordingId: recording.id, userId: owner.id, name: `race-${finalStatus}.wav`, sizeBytes: 8n, expiresAt: new Date(Date.now() + 60000) },
+        });
+        await fs.promises.writeFile(stagingPath(upload.id), 'staged');
+        let raced = false;
+        delegate.updateMany = async (args) => {
+          if (!raced && args.where.id === upload.id && args.data.status === 'cancelled') {
+            raced = true;
+            await updateMany({ where: { id: upload.id }, data: { status: finalStatus } });
+          }
+          return updateMany(args);
+        };
+        try {
+          const response = await api(owner.id, `${uploads}/${upload.id}`, 'DELETE');
+          assert.equal(response.status, 409);
+          assert.equal((await response.json()).code, 'upload_already_complete');
+          assert.equal((await prisma.assetUploadSession.findUniqueOrThrow({ where: { id: upload.id } })).status, finalStatus);
+          assert.equal(fs.existsSync(stagingPath(upload.id)), true);
+        } finally {
+          delegate.updateMany = updateMany;
+          await prisma.assetUploadSession.delete({ where: { id: upload.id } });
+          await fs.promises.unlink(stagingPath(upload.id)).catch(() => {});
+        }
+      }
+    });
     await t.test('quota aggregates isolate session, campaign and global totals and ignore inactive or backup uploads', async () => {
       const previous = await audioSettings();
       const stored = await prisma.asset.aggregate({ where: { type: 'SessionAudio' }, _sum: { sizeBytes: true } });

@@ -14,6 +14,7 @@ import {
 import { SiObsidian } from 'react-icons/si';
 import { FantasyCalendarImportZone } from '@/components/chronology/FantasyCalendarImportZone';
 import { createCampaignWithWizard } from '@/lib/campaigns';
+import { importCampaignZip, restoreCampaignBackup } from '@/lib/campaignBackup';
 import { fetchContentPacks, type ContentPackCard } from '@/lib/contentPacks';
 import {
   fetchImportProviders,
@@ -442,21 +443,24 @@ export function NewCampaignWizard({
         importFormat: file ? (source === 'kanka' ? 'kanka-json' : 'obsidian') : null,
         markdownZipFile: file,
         backupZipFile: null,
+        backupChainFiles: [],
         folderMappings: mappings,
       }),
     }));
   }
 
-  function setBackupZip(file: File | null) {
+  function setBackupZip(files: File[] | File | null) {
+    const list = Array.isArray(files) ? files : files ? [files] : [];
     setPayload((current) => ({
       ...current,
       ...patchImports({
         ...current.imports,
-        campaignSource: file ? 'esiana-backup' : current.imports.campaignSource,
-        contentPack: file ? null : current.imports.contentPack,
-        sampleDataProfile: file ? null : current.imports.sampleDataProfile,
-        importSource: file ? 'esiana-backup' : 'none',
-        backupZipFile: file,
+        campaignSource: list.length ? 'esiana-backup' : current.imports.campaignSource,
+        contentPack: list.length ? null : current.imports.contentPack,
+        sampleDataProfile: list.length ? null : current.imports.sampleDataProfile,
+        importSource: list.length ? 'esiana-backup' : 'none',
+        backupZipFile: list[0] ?? null,
+        backupChainFiles: list,
         markdownZipFile: null,
         folderMappings: [],
       }),
@@ -628,10 +632,24 @@ export function NewCampaignWizard({
           ...(bootstrapSelection ? { bootstrap: bootstrapSelection } : {}),
         },
         coverImage: payload.identity.coverImage ?? undefined,
-        markdownZipFile: payload.imports.markdownZipFile ?? undefined,
-        backupZipFile: payload.imports.backupZipFile ?? undefined,
         calendarConfigFile: payload.imports.calendarConfigFile ?? undefined,
       });
+      // Imports are submitted after campaign creation. Keep the created
+      // campaign reachable if an upload or restore request fails.
+      setCreatedCampaign(campaign);
+      setMaxReachedIndex(steps.length - 1);
+
+      if (payload.imports.markdownZipFile) {
+        await importCampaignZip(campaign.handle, payload.imports.markdownZipFile);
+      }
+      if (payload.imports.backupChainFiles.length || payload.imports.backupZipFile) {
+        await restoreCampaignBackup(
+          campaign.handle,
+          payload.imports.backupChainFiles.length
+            ? payload.imports.backupChainFiles
+            : payload.imports.backupZipFile!,
+        );
+      }
 
       if (payload.imports.campaignSource === 'blank') {
         await seedCampaignFoundationBestEffort(campaign.handle, payload.foundation);
@@ -643,9 +661,6 @@ export function NewCampaignWizard({
         payload.schedulingSkipped,
       );
       setScheduleWarning(scheduleOutcome.ok ? null : scheduleOutcome);
-
-      setCreatedCampaign(campaign);
-      setMaxReachedIndex(steps.length - 1);
     } catch (submitError) {
       const message =
         submitError instanceof Error ? submitError.message : 'Failed to create campaign';
@@ -710,11 +725,19 @@ export function NewCampaignWizard({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           {createdCampaign ? (
-            <WizardCreatedPanel
-              campaign={createdCampaign}
-              onDone={handleCreatedDone}
-              scheduleWarning={scheduleWarning}
-            />
+            <>
+              {error && (
+                <p className="mb-4 rounded-lg border border-red-900/50 bg-red-950/40 px-3 py-2 text-sm text-red-300">
+                  {error}
+                </p>
+              )}
+              <WizardCreatedPanel
+                campaign={createdCampaign}
+                onDone={handleCreatedDone}
+                scheduleWarning={scheduleWarning}
+                setupPending={submitting}
+              />
+            </>
           ) : (
             <>
           {error && (
@@ -898,6 +921,7 @@ export function NewCampaignWizard({
                           importSource: 'none',
                           markdownZipFile: null,
                           backupZipFile: null,
+                          backupChainFiles: [],
                           folderMappings: [],
                         }),
                       }))
@@ -957,6 +981,7 @@ export function NewCampaignWizard({
                                   importSource: 'none',
                                   markdownZipFile: null,
                                   backupZipFile: null,
+                                backupChainFiles: [],
                                   folderMappings: [],
                                   contentPack: {
                                     pluginId: card.pluginId,
@@ -1035,6 +1060,7 @@ export function NewCampaignWizard({
                                   importSource: 'none',
                                   markdownZipFile: null,
                                   backupZipFile: null,
+                                backupChainFiles: [],
                                   folderMappings: [],
                                   contentPack: null,
                                   sampleDataProfile: { profileId: profile.profileId },
@@ -1182,7 +1208,7 @@ export function NewCampaignWizard({
                     const isKanka = source.id === 'kanka';
                     const isEsianaBackup = source.id === 'esiana-backup';
                     const hasWikiZip = Boolean(payload.imports.markdownZipFile);
-                    const hasBackupZip = Boolean(payload.imports.backupZipFile);
+                    const hasBackupZip = payload.imports.backupChainFiles.length > 0 || Boolean(payload.imports.backupZipFile);
                     const isSelected =
                       (isObsidian &&
                         hasWikiZip &&
@@ -1244,6 +1270,7 @@ export function NewCampaignWizard({
                                 sampleDataProfile: null,
                                 importSource: isKanka ? 'kanka' : 'obsidian',
                                 backupZipFile: null,
+                                backupChainFiles: [],
                               }),
                             }));
                           }
@@ -1278,7 +1305,12 @@ export function NewCampaignWizard({
                         )}
                         {isEsianaBackup && hasBackupZip && (
                           <p className="text-xs text-emerald-300">
-                            Selected: {payload.imports.backupZipFile?.name}
+                            Selected: {(payload.imports.backupChainFiles.length
+                              ? payload.imports.backupChainFiles
+                              : payload.imports.backupZipFile
+                                ? [payload.imports.backupZipFile]
+                                : []
+                            ).map((file) => file.name).join(', ')}
                           </p>
                         )}
                       </button>
@@ -1307,9 +1339,10 @@ export function NewCampaignWizard({
                 <input
                   ref={backupZipInputRef}
                   type="file"
-                  accept=".zip,application/zip"
+                  accept=".zip,.json,application/zip,application/json"
+                  multiple
                   className="hidden"
-                  onChange={(event) => setBackupZip(event.target.files?.[0] ?? null)}
+                  onChange={(event) => setBackupZip(Array.from(event.target.files ?? []))}
                 />
 
                 {payload.imports.importSource === 'kanka' && kankaSkippedSummary.length > 0 && (

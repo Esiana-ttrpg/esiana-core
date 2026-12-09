@@ -37,6 +37,7 @@ import { configureTrustProxy } from './lib/rateLimit/index.js';
 import { mountRouters } from './mountRouters.js';
 import { startTranscriptionRunner } from './lib/transcriptionRunner.js';
 import { defaultJsonBody } from './middleware/jsonBody.js';
+import { recoverCampaignArchiveTasks } from './lib/importQueue.js';
 
 export async function createApp(): Promise<Express> {
   installSystemLogCapture();
@@ -85,6 +86,7 @@ export async function createApp(): Promise<Express> {
   await syncPluginCatalog();
   await ensureStorageProviderPluginReady();
   await reloadPluginHost();
+  await recoverCampaignArchiveTasks();
 
   // Kick off asynchronous, daily asset-retention garbage collection.
   startAssetRetentionSweep();
