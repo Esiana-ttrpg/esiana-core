@@ -44,6 +44,7 @@ import {
 import {
   deleteAdminCampaign,
   downloadAdminCampaignBackup,
+  downloadAdminCampaignExportAsset,
   listAdminCampaigns,
 } from '../controllers/adminCampaignsController.js';
 import {
@@ -143,6 +144,13 @@ adminRouter.get(
   ...adminGate,
   adminExpensive,
   downloadAdminCampaignBackup,
+);
+
+adminRouter.get(
+  '/campaigns/:campaignId/backup/download/:assetId',
+  ...adminGate,
+  adminExpensive,
+  downloadAdminCampaignExportAsset,
 );
 
 adminRouter.delete(

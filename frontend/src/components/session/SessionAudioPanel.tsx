@@ -112,7 +112,7 @@ export function SessionAudioPanel({ campaignHandle, timelineId }: { campaignHand
         let offset = Number(session.offsetBytes);
         while (offset < file.size) {
           if (controller.signal.aborted) throw new Error('Upload paused. Select Retry to resume.');
-          const blob = file.slice(offset, offset + 8388608);
+          const blob = file.slice(offset, offset + (settings?.global.chunkBytes ?? 8388608));
           const progress = await apiFetch<{ offsetBytes: string }>(`${assetUploadBase(campaignHandle)}/${session.id}`, {
             method: 'PATCH', headers: { 'Content-Type': 'application/octet-stream', 'Upload-Offset': String(offset) }, body: blob, signal: controller.signal });
           offset = Number(progress.offsetBytes); setUpload({ ...session, offsetBytes: String(offset) });

@@ -8,6 +8,8 @@
 
 ### Added
 
+- Incremental campaign backups with content fingerprints, optional archive sharding, and restore from a full backup plus its delta chain. Full ZIP exports remain the default and stay compatible with `esiana-campaign-backup-v2`.
+- Extreme Archive synthetic run (10,000 wiki pages): full archive 2.91 MiB in 5.9 s, incremental archive 0.80 MiB in 6.0 s after a one-page edit, peak RSS 175 MiB. Keep the prior full backup; incremental archives are not restorable alone.
 - OPDS 2.0 campaign reading with default-off public and personal catalogs, recruitment listings, and shared page descriptions and lore through HTML and Readium Web Publication manifests.
 - Isolated reader credentials in Developer Keys, administrator route controls, individual and bulk revocation, and audited instance-wide revocation. Account deletion invalidates reader credentials immediately.
 - Reader connection and manual Thorium acceptance instructions in the documentation repository. First-hand reader acceptance remains a release check.

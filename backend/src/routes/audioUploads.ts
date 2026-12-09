@@ -33,10 +33,10 @@ async function load(req: CampaignScopedRequest) {
   const row = await prisma.assetUploadSession.findFirst({ where: { id: String(req.params.uploadId), campaignId: req.campaign!.campaignId, userId: req.user!.id } });
   assertAudio(row, 404, 'upload_not_found');
   const recording = row.recordingId ? await recordingAccess(req.campaign!, req.user!.id, row.recordingId) : null;
-  if (row.purpose === 'campaign_backup') assertAudio(req.campaign!.capabilities.has(C.CAMPAIGN_SETTINGS_EDIT), 403, 'backup_upload_forbidden');
+  if (row.purpose === 'campaign_backup' || row.purpose === 'campaign_import') assertAudio(req.campaign!.capabilities.has(C.CAMPAIGN_SETTINGS_EDIT), 403, 'backup_upload_forbidden');
   if (req.method !== 'GET' && req.method !== 'DELETE') {
     const caps = req.campaign!.capabilities;
-    if (row.purpose === 'campaign_backup') {
+    if (row.purpose === 'campaign_backup' || row.purpose === 'campaign_import') {
       assertAudio(caps.has(C.ASSETS_UPLOAD), 403, 'upload_forbidden');
     } else {
       assertAudio(
@@ -50,9 +50,9 @@ async function load(req: CampaignScopedRequest) {
   return row;
 }
 audioUploadsRouter.post('/', rateLimitPolicy('expensive'), audioHandler(async (req, res) => {
-  const data = z.object({ purpose: z.enum(['session_audio', 'campaign_backup']).default('session_audio'), recordingId: z.string().optional(), name: z.string().min(1).max(255), sizeBytes: z.string().regex(/^\d+$/) }).strict().parse(req.body);
+  const data = z.object({ purpose: z.enum(['session_audio', 'campaign_backup', 'campaign_import']).default('session_audio'), recordingId: z.string().optional(), name: z.string().min(1).max(255), sizeBytes: z.string().regex(/^\d+$/) }).strict().parse(req.body);
   const key = assetIdempotencyKey(req);
-  if (data.purpose === 'campaign_backup') { res.status(201).json(jsonSafe(await createBackupUpload(req.campaign!, req.user!.id, path.basename(data.name), BigInt(data.sizeBytes), key))); return; }
+  if (data.purpose === 'campaign_backup' || data.purpose === 'campaign_import') { res.status(201).json(jsonSafe(await createBackupUpload(req.campaign!, req.user!.id, path.basename(data.name), BigInt(data.sizeBytes), key, data.purpose))); return; }
   assertAudio(data.recordingId, 400, 'recording_required');
   res.status(201).json(jsonSafe(await createAudioUpload(req.campaign!, req.user!.id, data.recordingId, path.basename(data.name), BigInt(data.sizeBytes), key)));
 }));
@@ -79,11 +79,15 @@ audioUploadsRouter.patch('/:uploadId', uploadMutationLimiter, raw({ type: 'appli
   } finally { await prisma.assetUploadSession.updateMany({ where: { id: row.id, status: 'appending' }, data: { status: 'uploading' } }); }
 }));
 audioUploadsRouter.post('/:uploadId/finalize', rateLimitPolicy('expensive'), audioHandler(async (req, res) => {
-  const row = await load(req); res.json(jsonSafe(row.purpose === 'campaign_backup' ? await finalizeBackupUpload(row.id) : await finalizeAudioUpload(row.id)));
+  const row = await load(req); res.json(jsonSafe(row.purpose === 'campaign_backup' || row.purpose === 'campaign_import' ? await finalizeBackupUpload(row.id) : await finalizeAudioUpload(row.id)));
 }));
 audioUploadsRouter.delete('/:uploadId', uploadMutationLimiter, audioHandler(async (req, res) => {
   const row = await load(req);
-  assertAudio(!['complete', 'restoring', 'consumed'].includes(row.status), 409, 'upload_already_complete');
-  await prisma.assetUploadSession.update({ where: { id: row.id }, data: { status: 'cancelled' } });
+  assertAudio(!['complete', 'importing', 'restoring', 'consumed'].includes(row.status), 409, 'upload_already_complete');
+  const cancelled = await prisma.assetUploadSession.updateMany({
+    where: { id: row.id, status: { notIn: ['complete', 'importing', 'restoring', 'consumed'] } },
+    data: { status: 'cancelled' },
+  });
+  assertAudio(cancelled.count, 409, 'upload_already_complete');
   await fs.promises.unlink(stagingPath(row.id)).catch(() => {}); res.status(204).end();
 }));

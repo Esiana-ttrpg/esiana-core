@@ -11,9 +11,9 @@ import { resolveDriverForPointer } from './storage/storagePointer.js';
 import { CampaignCapabilities as C } from '../../../shared/campaignPolicy/capabilities.js';
 import { canUploadSessionAudio } from '../../../shared/campaignPolicy/audioContributorMigration.js';
 import type { CampaignContext } from '../types/api.js';
-import { readBackupManifest } from './stagedBackupZip.js';
-import { CAMPAIGN_BACKUP_FORMAT } from './campaignExport/types.js';
+import { inspectBackupFile, isAcceptedBackupFinalize } from './campaignBackupInspect.js';
 import { idempotentAssetCreation } from './assetIdempotency.js';
+import { hasJsonObjectPrefix } from './campaignBackupJson.js';
 
 export function stagingPath(id: string) {
   assertAudio(/^[a-zA-Z0-9_-]+$/.test(id), 400, 'invalid_upload_id');
@@ -118,47 +118,65 @@ export async function finalizeAudioUpload(id: string) {
   }
 }
 
+const ARCHIVE_UPLOAD_PURPOSES = new Set(['campaign_backup', 'campaign_import']);
+
 /** The same persistent upload protocol supports large backup archives, independently of audio opt-in. */
-export async function createBackupUpload(ctx: CampaignContext, userId: string, name: string, sizeBytes: bigint, idempotencyKey?: string) {
+export async function createBackupUpload(ctx: CampaignContext, userId: string, name: string, sizeBytes: bigint, idempotencyKey?: string, purpose: 'campaign_backup' | 'campaign_import' = 'campaign_backup') {
   assertAudio(ctx.capabilities.has(C.CAMPAIGN_SETTINGS_EDIT) && ctx.capabilities.has(C.ASSETS_UPLOAD), 403, 'backup_upload_forbidden');
   const global = await audioSettings();
   assertAudio(sizeBytes > 0n && sizeBytes <= global.maxCampaignBytes + 536870912n, 413, 'backup_upload_limit_exceeded');
   return serializable(async (tx) => {
     return idempotentAssetCreation(tx, { campaignId: ctx.campaignId, userId, operation: 'asset_upload.create' }, idempotencyKey,
-      { purpose: 'campaign_backup', recordingId: null, name, sizeBytes: String(sizeBytes) },
+      { purpose, recordingId: null, name, sizeBytes: String(sizeBytes) },
       (id) => tx.assetUploadSession.findFirst({ where: { id, campaignId: ctx.campaignId, userId } }), async () => {
     const active = await tx.assetUploadSession.count({ where: { userId, status: { in: ['uploading', 'appending', 'finalizing'] } } });
     assertAudio(active < global.uploadConcurrency, 429, 'upload_concurrency_exceeded');
     return tx.assetUploadSession.create({ data: { campaignId: ctx.campaignId, userId, name, sizeBytes,
-      purpose: 'campaign_backup', expiresAt: new Date(Date.now() + 72 * 3600000) } });
+      purpose, expiresAt: new Date(Date.now() + 72 * 3600000) } });
     });
   });
 }
 export async function finalizeBackupUpload(id: string) {
   const upload = await prisma.assetUploadSession.findUnique({ where: { id } });
-  assertAudio(upload?.purpose === 'campaign_backup', 404, 'backup_upload_not_found');
+  assertAudio(upload && ARCHIVE_UPLOAD_PURPOSES.has(upload.purpose), 404, 'backup_upload_not_found');
   assertAudio(upload.status !== 'consumed', 410, 'backup_upload_consumed');
   if (upload.status === 'complete') return { assetId: upload.assetId };
   assertAudio(upload.offsetBytes === upload.sizeBytes, 409, 'upload_incomplete');
   const claim = await prisma.assetUploadSession.updateMany({ where: { id, status: 'uploading' }, data: { status: 'finalizing' } });
   assertAudio(claim.count, 409, 'upload_busy');
-  const destination = `campaign-${upload.campaignId}-backup-${randomUUID()}.zip`;
-  const destinationPath = path.join(env.uploadsDir, destination);
+  let destinationPath: string | undefined;
   try {
-    const manifest = await readBackupManifest(stagingPath(id));
-    assertAudio(manifest.format === CAMPAIGN_BACKUP_FORMAT, 400, 'invalid_campaign_backup');
+  const stagedHeader = Buffer.alloc(64);
+    const stagedHandle = await fs.promises.open(stagingPath(id), 'r');
+  try { await stagedHandle.read(stagedHeader, 0, stagedHeader.length, 0); } finally { await stagedHandle.close(); }
+  const extension = upload.purpose === 'campaign_import' ? 'zip' : (hasJsonObjectPrefix(stagedHeader) ? 'json' : 'zip');
+    const destination = `campaign-${upload.campaignId}-${upload.purpose === 'campaign_import' ? 'import' : 'backup'}-${randomUUID()}.${extension}`;
+    destinationPath = path.join(env.uploadsDir, destination);
+    if (upload.purpose === 'campaign_import') {
+      const inspected = await inspectBackupFile(stagingPath(id)).catch(() => null);
+      if (inspected && inspected.kind !== 'full') {
+        // Markdown/Kanka ZIPs are not campaign backups; ZIP magic is enough here.
+      }
+      const handle = await fs.promises.open(stagingPath(id), 'r');
+      const magic = Buffer.alloc(2);
+      try { await handle.read(magic, 0, 2, 0); } finally { await handle.close(); }
+      assertAudio(magic[0] === 0x50 && magic[1] === 0x4b, 400, 'invalid_campaign_import');
+    } else {
+      const inspected = await inspectBackupFile(stagingPath(id));
+      assertAudio(isAcceptedBackupFinalize(inspected), 400, 'invalid_campaign_backup');
+    }
     await prisma.assetUploadSession.update({ where: { id }, data: { pendingStorageUrl: `/uploads/${destination}` } });
     await fs.promises.rename(stagingPath(id), destinationPath);
     const asset = await prisma.$transaction(async (tx) => {
       const current = await tx.assetUploadSession.findUnique({ where: { id } }); assertAudio(current?.status === 'finalizing', 409, 'upload_cancelled');
-      const created = await tx.asset.create({ data: { campaignId: upload.campaignId, type: 'campaign-backup-zip',
+      const created = await tx.asset.create({ data: { campaignId: upload.campaignId, type: upload.purpose === 'campaign_import' ? 'campaign-import-zip' : 'campaign-backup-zip',
         url: `/uploads/${destination}`, uploadedByUserId: upload.userId, sizeBytes: upload.sizeBytes, expiresAt: upload.expiresAt } });
       await tx.assetUploadSession.update({ where: { id }, data: { status: 'complete', assetId: created.id, pendingStorageUrl: null } });
       return created;
     });
     return { assetId: asset.id };
   } catch (error) {
-    if (fs.existsSync(destinationPath)) await fs.promises.rename(destinationPath, stagingPath(id)).catch(() => {});
+    if (destinationPath && fs.existsSync(destinationPath)) await fs.promises.rename(destinationPath, stagingPath(id)).catch(() => {});
     await prisma.assetUploadSession.updateMany({ where: { id, status: 'finalizing' }, data: { status: 'uploading', pendingStorageUrl: null } });
     throw error;
   }

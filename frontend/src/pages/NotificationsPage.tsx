@@ -7,6 +7,7 @@ import {
   fetchNotifications,
   markAllNotificationsRead,
   markNotificationRead,
+  downloadNotificationExportParts,
   resolveNotificationHref,
 } from '@/lib/notifications';
 import type { NotificationRecord } from '@/types/notifications';
@@ -53,6 +54,7 @@ export function NotificationsPage() {
         ),
       );
     }
+    if (notification.type === 'EXPORT_READY' && downloadNotificationExportParts(notification.metadata)) return;
     const href = resolveNotificationHref(notification.linkUrl);
     if (!href) return;
     if (href.includes('/backup/download/')) {

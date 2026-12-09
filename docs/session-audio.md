@@ -70,7 +70,7 @@ ZIP extraction uses unique temporary directories under `UPLOADS_DIR/.backup-stag
 
 Recording clones check source formats and protected streaming access before creating the destination campaign. If a later audio copy fails, cleanup removes the incomplete campaign and its copied objects while preserving source media. Missing clone prerequisites return a client error (`400`).
 
-Recordings and backup archives share `/api/campaigns/{campaignHandle}/asset-uploads`, persistent upload sessions, resumable chunks, and cleanup. Backup uploads remain available when session audio is disabled and require campaign settings plus asset-upload permission. Their size ceiling is the instance campaign-audio allowance plus 512 MiB for other backup material. The existing multipart restore API remains supported for older clients.
+Recordings, backup archives, delta/shard parts, bundle manifests, and campaign markdown/Kanka ZIPs share `/api/campaigns/{campaignHandle}/asset-uploads`, persistent upload sessions, resumable chunks, and cleanup. Backup and import uploads remain available when session audio is disabled and require campaign settings plus asset-upload permission. Their size ceiling is the instance campaign-audio allowance plus 512 MiB for other backup material. The existing multipart restore API remains supported for older clients.
 
 Restore consumes a completed backup upload ID once. Moving its ZIP into restore staging atomically retires the original asset record and marks the upload `consumed`; replay returns `409 backup_upload_consumed`. A failed handoff restores the original file and upload state where possible. A consumed upload cannot be finalized again (`410`) or cancelled.
 
