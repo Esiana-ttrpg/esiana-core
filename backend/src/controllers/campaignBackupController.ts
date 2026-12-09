@@ -75,6 +75,7 @@ async function processAsyncCampaignExport(input: {
       shard: input.shard,
       baselinePath,
       publishBaseline: false,
+      claimBaseline: true,
     });
     written.push(...result.filesWritten);
     updateBackgroundTask(input.taskId, { progress: 70 });
@@ -349,6 +350,7 @@ async function handoffRestoreZip(input: {
   const claimed: string[] = [];
   let stagedPath: string | undefined;
   let stagedAssetId: string | undefined;
+  let taskId: string | undefined;
   try {
     for (const upload of input.sourceUploads) {
       const result = await prisma.assetUploadSession.updateMany({
@@ -386,6 +388,7 @@ async function handoffRestoreZip(input: {
         sourceUploads: input.sourceUploads,
       },
     });
+    taskId = task.id;
     updateBackgroundTask(task.id, { progress: 10, status: 'PENDING' });
     if (input.sourceUploads.length) {
       await persistArchiveTask({
@@ -398,6 +401,12 @@ async function handoffRestoreZip(input: {
     enqueueCampaignBackupRestore(input.campaignId, task.id);
     return task.id;
   } catch (error) {
+    if (taskId) {
+      updateBackgroundTask(taskId, {
+        status: 'FAILED',
+        errorMessage: error instanceof Error ? error.message : 'Unable to queue campaign backup restore',
+      });
+    }
     if (stagedAssetId) await prisma.asset.delete({ where: { id: stagedAssetId } }).catch(() => {});
     if (stagedPath) await fs.unlink(stagedPath).catch(() => {});
     await Promise.all(claimed.map((id) => prisma.assetUploadSession.updateMany({
@@ -449,6 +458,10 @@ export async function restoreCampaignBackup(
         // validated by reconstruction so sharded inputs are checksummed once.
         const inspected = await inspectBackupFile(paths[0]!);
         if (inspected.kind === 'full') {
+          const manifestCampaignId = (inspected.manifest.campaign as { id?: unknown } | undefined)?.id;
+          if (manifestCampaignId !== campaignId) {
+            throw new Error('Backup belongs to a different campaign');
+          }
           const taskId = await handoffRestoreZip({
             campaignId,
             handle,
@@ -541,6 +554,7 @@ export async function importCampaignMarkdownZip(
     const nextFilename = `campaign-${req.campaign!.campaignId}-import-${randomUUID()}.zip`;
     const nextPath = resolveSafeUploadPath(nextFilename);
     let stagedAssetId: string | undefined;
+    let taskId: string | undefined;
     try {
       await fs.copyFile(currentPath, nextPath);
       const staged = await prisma.asset.create({
@@ -565,6 +579,7 @@ export async function importCampaignMarkdownZip(
           sourceUpload: { id: upload.id, assetId: asset.id },
         },
       });
+      taskId = task.id;
       await persistArchiveTask({
         uploadIds: [upload.id],
         taskId: task.id,
@@ -574,6 +589,12 @@ export async function importCampaignMarkdownZip(
       enqueueCampaignImportZip(req.campaign!.campaignId, task.id);
       res.status(202).json({ taskId: task.id });
     } catch (error) {
+      if (taskId) {
+        updateBackgroundTask(taskId, {
+          status: 'FAILED',
+          errorMessage: error instanceof Error ? error.message : 'Unable to queue campaign ZIP import',
+        });
+      }
       if (stagedAssetId) await prisma.asset.delete({ where: { id: stagedAssetId } }).catch(() => {});
       await fs.unlink(nextPath).catch(() => {});
       await prisma.assetUploadSession.updateMany({

@@ -59,6 +59,17 @@ export async function loadCandidateBaseline(
     if (fingerprintFile) {
       const inventory = parseFingerprintInventory(JSON.parse(await fingerprintFile.async('string')));
       if (inventory.campaignId !== campaignId) throw new Error('Baseline backup belongs to another campaign');
+      if (inspected.kind === 'full') {
+        const exportId = typeof inspected.manifest.exportId === 'string'
+          ? inspected.manifest.exportId
+          : 'legacy-full';
+        const chainId = typeof inspected.manifest.chainId === 'string'
+          ? inspected.manifest.chainId
+          : 'legacy-full';
+        // The archive manifest, not an embedded sidecar, defines the parent
+        // archive and lineage for an uploaded full baseline.
+        return { ...inventory, exportId, chainId };
+      }
       return inventory;
     }
     const files = Object.values(staged.files).map((entry) => ({

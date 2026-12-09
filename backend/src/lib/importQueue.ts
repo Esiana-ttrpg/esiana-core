@@ -87,7 +87,18 @@ async function setDurableArchiveTaskState(taskId: string, state: DurableArchiveT
 
 function dispatchArchiveTask(campaignId: string, taskId: string, kind: DurableArchiveTask['kind']): void {
   void (async () => {
-    await setDurableArchiveTaskState(taskId, 'processing', 10);
+    try {
+      await setDurableArchiveTaskState(taskId, 'processing', 10);
+    } catch (error) {
+      // Processing has not begun, so keep the durable task queued and make the
+      // upload safely retryable rather than requiring content reconciliation.
+      updateBackgroundTask(taskId, {
+        status: 'FAILED',
+        errorMessage: error instanceof Error ? error.message : 'Unable to start campaign archive task',
+        metaMerge: { retrySafe: true, phase: 'queue-state-failed' },
+      });
+      return;
+    }
     const processor = kind === 'import' ? processCampaignImportZip : processCampaignBackupRestore;
     await processor(campaignId, { taskId });
   })().catch(async (error) => {

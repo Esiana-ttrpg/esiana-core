@@ -46,10 +46,15 @@ export async function runCampaignExportJob(input: {
   shard?: boolean;
   baselinePath?: string;
   publishBaseline?: boolean;
+  /** Claim a generation when baseline publication is deferred to the caller. */
+  claimBaseline?: boolean;
 }): Promise<CampaignExportJobResult> {
   const exportKind = input.exportKind ?? 'sovereign';
   const mode = input.mode ?? 'full';
-  const snapshotGeneration = await claimExportSnapshotGeneration(input.campaignId);
+  const shouldClaimBaseline = input.publishBaseline !== false || input.claimBaseline === true;
+  const snapshotGeneration = shouldClaimBaseline
+    ? await claimExportSnapshotGeneration(input.campaignId)
+    : 0;
   const exportResult = await buildSovereignExport(input.campaignId, exportKind);
   if (!exportResult) throw new Error('Campaign not found');
 
