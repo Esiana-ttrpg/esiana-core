@@ -58,6 +58,7 @@ export async function ingestImageBuffer(input: {
   buffer: Buffer;
   type: AssetType | string;
   uploadedByUserId?: string | null;
+  visibility?: string;
   assetId?: string;
   /** When omitted, detected from buffer magic bytes. */
   mimeType?: string;
@@ -84,6 +85,7 @@ export async function ingestImageBuffer(input: {
         campaignId: input.campaignId,
         url: location.urls.originalUrl,
         type: input.type,
+        visibility: input.visibility,
         uploadedByUserId: input.uploadedByUserId ?? undefined,
       },
     });
