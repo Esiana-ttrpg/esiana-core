@@ -150,13 +150,14 @@ export class DowntimeAuthorizationError extends Error {
 
 /**
  * Portable write locks on canonical wiki rows. Ordinary visibility/ownership UPDATEs
- * (including generic wiki endpoints) acquire these same database locks. Raw no-op
- * UPDATE avoids changing updatedAt. Sorted IDs keep multi-page lock order stable.
+ * (including generic wiki endpoints) acquire these same database locks. A raw
+ * no-op update of the non-key timestamp column acquires SQLite's writer lock
+ * without changing updatedAt. Sorted IDs keep multi-page lock order stable.
  * PostgreSQL holds row locks; SQLite serializes database writers.
  */
 export async function lockDowntimeWikiPages(tx: Prisma.TransactionClient, campaignId: string, pageIds: string[]) {
   for (const pageId of [...new Set(pageIds)].sort()) {
-    await tx.$executeRaw`UPDATE "WikiPage" SET "id" = "id" WHERE "id" = ${pageId} AND "campaignId" = ${campaignId}`;
+    await tx.$executeRaw`UPDATE "WikiPage" SET "updatedAt" = "updatedAt" WHERE "id" = ${pageId} AND "campaignId" = ${campaignId}`;
   }
 }
 
