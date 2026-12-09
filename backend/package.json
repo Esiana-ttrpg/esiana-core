@@ -61,7 +61,7 @@
     "marked": "18.3.0",
     "multer": "^2.5.0",
     "music-metadata": "^12.3.2",
-    "nodemailer": "^10.3.1",
+    "nodemailer": "^10.6.3",
     "openid-client": "^6.9.1",
     "pg": "^8.16.3",
     "prisma": "7.10.1",
