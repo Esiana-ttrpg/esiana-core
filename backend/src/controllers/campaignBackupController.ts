@@ -80,17 +80,15 @@ async function processAsyncCampaignExport(input: {
     written.push(...result.filesWritten);
     updateBackgroundTask(input.taskId, { progress: 70 });
 
-    const assets = [];
-    for (const filePath of result.filesWritten) {
-      const filename = path.basename(filePath);
-      assets.push(await prisma.asset.create({
+    const assets = await prisma.$transaction(
+      result.filesWritten.map((filePath) => prisma.asset.create({
         data: buildImportStagingAssetData({
           campaignId: input.campaignId,
-          url: `/uploads/${filename}`,
+          url: `/uploads/${path.basename(filePath)}`,
           type: 'campaign-export-zip',
         }) as never,
-      }));
-    }
+      })),
+    );
 
     // The archive must be retained by an asset before it becomes the next
     // incremental baseline.  Otherwise a failed staging insert would leave a
@@ -190,12 +188,15 @@ export async function downloadCampaignBackup(
     if (result.filesWritten.length === 1) {
       const filePath = result.filesWritten[0]!;
       const filename = path.basename(filePath);
-      const stat = await fs.stat(filePath);
-      res.setHeader('Content-Type', filename.endsWith('.json') ? 'application/json' : 'application/zip');
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      res.setHeader('Content-Length', String(stat.size));
-      await pipeline(createReadStream(filePath), res);
-      await fs.unlink(filePath).catch(() => {});
+      try {
+        const stat = await fs.stat(filePath);
+        res.setHeader('Content-Type', filename.endsWith('.json') ? 'application/json' : 'application/zip');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.setHeader('Content-Length', String(stat.size));
+        await pipeline(createReadStream(filePath), res);
+      } finally {
+        await fs.unlink(filePath).catch(() => {});
+      }
       return;
     }
     const assets = [];
@@ -459,8 +460,8 @@ export async function restoreCampaignBackup(
         const inspected = await inspectBackupFile(paths[0]!);
         if (inspected.kind === 'full') {
           const manifestCampaignId = (inspected.manifest.campaign as { id?: unknown } | undefined)?.id;
-          if (manifestCampaignId !== campaignId) {
-            throw new Error('Backup belongs to a different campaign');
+          if (typeof manifestCampaignId !== 'string' || !manifestCampaignId) {
+            throw new Error('Backup campaign identity is missing');
           }
           const taskId = await handoffRestoreZip({
             campaignId,

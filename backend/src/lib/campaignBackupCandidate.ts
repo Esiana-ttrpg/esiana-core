@@ -45,8 +45,18 @@ export async function loadCandidateBaseline(
     try {
       const fingerprintFile = staged.file(FINGERPRINTS_PATH);
       if (!fingerprintFile) throw new Error('Delta baseline is missing fingerprints');
+      if (fingerprintFile.size > MAX_STANDALONE_FINGERPRINT_METADATA_BYTES) {
+        throw new Error('Backup metadata is too large');
+      }
       const inventory = parseFingerprintInventory(JSON.parse(await fingerprintFile.async('string')));
       if (inventory.campaignId !== campaignId) throw new Error('Baseline backup belongs to another campaign');
+      if (
+        inventory.exportId !== inspected.manifest.exportId
+        || inventory.chainId !== inspected.manifest.chainId
+        || inventory.campaignId !== (inspected.manifest.campaign as { id?: unknown } | undefined)?.id
+      ) {
+        throw new Error('Delta fingerprints do not match backup manifest');
+      }
       return inventory;
     } finally {
       await staged.close();
@@ -57,6 +67,9 @@ export async function loadCandidateBaseline(
   try {
     const fingerprintFile = staged.file(FINGERPRINTS_PATH);
     if (fingerprintFile) {
+      if (fingerprintFile.size > MAX_STANDALONE_FINGERPRINT_METADATA_BYTES) {
+        throw new Error('Backup metadata is too large');
+      }
       const inventory = parseFingerprintInventory(JSON.parse(await fingerprintFile.async('string')));
       if (inventory.campaignId !== campaignId) throw new Error('Baseline backup belongs to another campaign');
       if (inspected.kind === 'full') {

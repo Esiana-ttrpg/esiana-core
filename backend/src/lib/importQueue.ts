@@ -70,25 +70,33 @@ export async function persistArchiveTask(input: {
   }
 }
 
-async function setDurableArchiveTaskState(taskId: string, state: DurableArchiveTask['state'], progress: number): Promise<void> {
+async function setDurableArchiveTaskState(
+  taskId: string,
+  state: DurableArchiveTask['state'],
+  progress: number,
+  uploadIds?: string[],
+): Promise<void> {
   const uploads = await prisma.assetUploadSession.findMany({
-    where: { purpose: { in: ['campaign_backup', 'campaign_import'] } },
+    where: {
+      purpose: { in: ['campaign_backup', 'campaign_import'] },
+      ...(uploadIds ? { id: { in: uploadIds } } : {}),
+    },
     select: { id: true, archiveTask: true },
   });
-  await Promise.all(uploads.map(async (upload) => {
+  await prisma.$transaction(uploads.flatMap((upload) => {
     const task = parseDurableArchiveTask(upload.archiveTask);
-    if (!task || task.taskId !== taskId) return;
-    await prisma.assetUploadSession.updateMany({
-      where: { id: upload.id },
+    if (!task || task.taskId !== taskId) return [];
+    return [prisma.assetUploadSession.updateMany({
+      where: { id: upload.id, archiveTask: upload.archiveTask as never },
       data: { archiveTask: serializeDurableArchiveTask({ ...task, state, progress }) as never },
-    });
+    })];
   }));
 }
 
-function dispatchArchiveTask(campaignId: string, taskId: string, kind: DurableArchiveTask['kind']): void {
+function dispatchArchiveTask(campaignId: string, taskId: string, kind: DurableArchiveTask['kind'], uploadIds?: string[]): void {
   void (async () => {
     try {
-      await setDurableArchiveTaskState(taskId, 'processing', 10);
+      await setDurableArchiveTaskState(taskId, 'processing', 10, uploadIds);
     } catch (error) {
       // Processing has not begun, so keep the durable task queued and make the
       // upload safely retryable rather than requiring content reconciliation.
@@ -116,25 +124,27 @@ function dispatchArchiveTask(campaignId: string, taskId: string, kind: DurableAr
 export function enqueueCampaignImportZip(
   campaignId: string,
   taskId: string,
+  uploadIds?: string[],
 ): void {
   updateBackgroundTask(taskId, {
     status: 'PENDING',
     progress: 10,
     metaMerge: { campaignId, phase: 'queued' },
   });
-  dispatchArchiveTask(campaignId, taskId, 'import');
+  dispatchArchiveTask(campaignId, taskId, 'import', uploadIds);
 }
 
 export function enqueueCampaignBackupRestore(
   campaignId: string,
   taskId: string,
+  uploadIds?: string[],
 ): void {
   updateBackgroundTask(taskId, {
     status: 'PENDING',
     progress: 10,
     metaMerge: { campaignId, phase: 'queued-restore' },
   });
-  dispatchArchiveTask(campaignId, taskId, 'restore');
+  dispatchArchiveTask(campaignId, taskId, 'restore', uploadIds);
 }
 
 export async function recoverCampaignArchiveTasks(): Promise<void> {
@@ -227,8 +237,9 @@ export async function recoverCampaignArchiveTasks(): Promise<void> {
             sourceUploads,
           },
     });
-    if (task.kind === 'import') enqueueCampaignImportZip(group[0]!.campaignId, taskId);
-    else enqueueCampaignBackupRestore(group[0]!.campaignId, taskId);
+    const uploadIds = group.map((upload) => upload.id);
+    if (task.kind === 'import') enqueueCampaignImportZip(group[0]!.campaignId, taskId, uploadIds);
+    else enqueueCampaignBackupRestore(group[0]!.campaignId, taskId, uploadIds);
   }
 }
 
