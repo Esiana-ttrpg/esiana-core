@@ -10,8 +10,10 @@ import { validateWikiBlocksAssetReferences } from '../lib/assetReferenceValidati
 import { toInputJsonValue } from '../lib/inputJsonValue.js';
 import {
   cleanupNormalizedInlineImages,
+  InlineImageNormalizationError,
   normalizeInlineImages,
 } from '../lib/inlineImageNormalization.js';
+import { isActiveStorageUnavailableError, storageUnavailableStatusPayload } from '../lib/storageUploadErrors.js';
 import { listEnabledCampaignCharacterPageDefinitions } from '../lib/campaignPlugins.js';
 import {
   ENTITY_SHELL_CORE_PAGES,
@@ -575,10 +577,19 @@ export async function updateCharacterPageBlocks(req: CampaignScopedRequest, res:
       campaignId: req.campaign!.campaignId,
       document: blocks,
       uploadedByUserId: req.user?.id,
+      visibility: loaded.row.visibility ?? loaded.access.page.visibility,
     });
   } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : 'Unable to store embedded image.' });
-    return;
+    if (isActiveStorageUnavailableError(error)) {
+      const payload = storageUnavailableStatusPayload(error);
+      res.status(payload.status).json(payload.body);
+      return;
+    }
+    if (error instanceof InlineImageNormalizationError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    throw error;
   }
   let updated;
   try {

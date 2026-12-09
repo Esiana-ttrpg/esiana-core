@@ -80,3 +80,22 @@ test('rejects malformed, oversized, and non-image embedded data', async () => {
     InlineImageNormalizationError,
   );
 });
+
+test('preserves non-image and code-example data URLs while sharing a sibling promotion', async () => {
+  const result = await normalizeInlineImages({
+    campaignId: 'campaign-a',
+    document: [
+      { type: 'text-tiptap', content: { markdown: `![One](${DATA_URL})` } },
+      { type: 'details', content: [{ type: 'image', attrs: { src: DATA_URL } }] },
+      { type: 'text-tiptap', content: { markdown: '[text](data:text/plain;base64,SGVsbG8=)\n\n`![literal](' + DATA_URL + ')`\n\n```\n![literal](' + DATA_URL + ')\n```' } },
+    ],
+    ingest: fakeIngest() as never,
+    maxBytes: 1024,
+  });
+  const blocks = result.document as Array<{ content?: { markdown: string }; attrs?: { src: string } }>;
+  assert.match(blocks[0]!.content!.markdown, /\/api\/assets\/asset-1/);
+  assert.equal((blocks[1]!.content as Array<{ attrs: { src: string } }>)[0]!.attrs.src, '/api/assets/asset-1');
+  assert.match(blocks[2]!.content!.markdown, /data:text\/plain;base64,SGVsbG8=/);
+  assert.match(blocks[2]!.content!.markdown, new RegExp(DATA_URL.replace(/[+/]/g, '\\$&')));
+  assert.deepEqual(result.createdAssetIds, ['asset-1']);
+});

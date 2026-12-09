@@ -42,8 +42,13 @@ import { ensureRemoveLegacyDashboardWikiPage } from '../lib/ensureRemoveLegacyDa
 import { normalizeEntityCategoryKey } from '../lib/entityCategoryKeys.js';
 import {
   cleanupNormalizedInlineImages,
+  InlineImageNormalizationError,
   normalizeInlineImages,
 } from '../lib/inlineImageNormalization.js';
+import {
+  isActiveStorageUnavailableError,
+  storageUnavailableStatusPayload,
+} from '../lib/storageUploadErrors.js';
 import { readEntityCategoryFromMetadata } from '../../../shared/wikiTemplateType.js';
 import { resolveLiveCreateWikiPageKind } from '../lib/resolveLiveCreateWikiPageKind.js';
 import {
@@ -449,6 +454,19 @@ function normalizeBlocksWithStableIds(
     return entry;
   });
   return { blocks: normalized, changed };
+}
+
+function respondInlineImageNormalizationError(res: Response, error: unknown): boolean {
+  if (isActiveStorageUnavailableError(error)) {
+    const payload = storageUnavailableStatusPayload(error);
+    res.status(payload.status).json(payload.body);
+    return true;
+  }
+  if (error instanceof InlineImageNormalizationError) {
+    res.status(400).json({ error: error.message });
+    return true;
+  }
+  return false;
 }
 
 function redactedBlockPlaceholder(
@@ -1227,14 +1245,13 @@ export async function createWikiPage(
       campaignId: ctx.campaignId,
       document: resolvedBlocks,
       uploadedByUserId: req.user?.id,
+      visibility: interceptedVisibility,
     });
     resolvedBlocks = normalizedInlineImages.document as Array<Record<string, unknown>>;
     createdInlineImageAssetIds = normalizedInlineImages.createdAssetIds;
   } catch (error) {
-    res.status(400).json({
-      error: error instanceof Error ? error.message : 'Unable to store embedded image.',
-    });
-    return;
+    if (respondInlineImageNormalizationError(res, error)) return;
+    throw error;
   }
 
   let page;
@@ -1349,6 +1366,11 @@ export async function createWikiPage(
         where: { id: page.id },
         data: { templateType: 'QUEST', ...questBlockPatch },
       });
+      if (Object.keys(questBlockPatch).length > 0) {
+        await cleanupNormalizedInlineImages(createdInlineImageAssetIds);
+        createdInlineImageAssetIds = [];
+        resolvedBlocks = buildQuestDefaultBlocks() as Array<Record<string, unknown>>;
+      }
     }
   }
 
@@ -2178,12 +2200,11 @@ export async function updateWikiPageLayout(
       campaignId: ctx.campaignId,
       document: normalizedLayoutBlocks.blocks,
       uploadedByUserId: req.user?.id,
+      visibility: page.visibility,
     });
   } catch (error) {
-    res.status(400).json({
-      error: error instanceof Error ? error.message : 'Unable to store embedded image.',
-    });
-    return;
+    if (respondInlineImageNormalizationError(res, error)) return;
+    throw error;
   }
 
   let updatedPage;
@@ -4708,6 +4729,7 @@ export async function updateSessionNotePage(
       parentId: true,
       metadata: true,
       blocks: true,
+      visibility: true,
       templateType: true,
       notebookArcId: true,
     },
@@ -4749,12 +4771,11 @@ export async function updateSessionNotePage(
         campaignId: ctx.campaignId,
         document: nextBlocks,
         uploadedByUserId: (req as AuthenticatedRequest).user?.id,
+        visibility: page.visibility,
       });
     } catch (error) {
-      res.status(400).json({
-        error: error instanceof Error ? error.message : 'Unable to store embedded image.',
-      });
-      return;
+      if (respondInlineImageNormalizationError(res, error)) return;
+      throw error;
     }
   }
   const persistedBlocks = normalizedInlineImages?.document as Array<Record<string, unknown>> | undefined;

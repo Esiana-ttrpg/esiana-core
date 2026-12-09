@@ -16,6 +16,7 @@ import { importFromUpload, importFromUrl, mapImportError, UrlImportError } from 
 import { isActiveStorageUnavailableError, storageUnavailableStatusPayload } from '../lib/storageUploadErrors.js';
 import { logMapActivity, MapActivityEntity } from '../lib/mapAuthorship.js';
 import { canModifyCampaign } from '../lib/acl.js';
+import { canViewMapAsset } from '../lib/mapAssetVisibility.js';
 import { IMPORT_STAGING_ASSET_TYPES } from '../lib/importStagingRetention.js';
 
 export async function uploadCampaignImage(
@@ -171,7 +172,11 @@ export async function listCampaignAssets(
     orderBy: { createdAt: 'desc' },
   });
 
-  res.json({ assets });
+  res.json({
+    assets: assets.filter((asset) =>
+      canViewMapAsset(asset.visibility, req.campaign!),
+    ),
+  });
 }
 
 export async function deleteCampaignAsset(
