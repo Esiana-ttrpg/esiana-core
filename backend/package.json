@@ -57,7 +57,7 @@
     "jsonwebtoken": "^9.0.2",
     "jszip": "^3.10.2",
     "linkedom": "^0.18.15",
-    "mammoth": "^1.13.0",
+    "mammoth": "^1.13.1",
     "marked": "18.4.1",
     "multer": "^2.5.0",
     "music-metadata": "^13.0.5",
