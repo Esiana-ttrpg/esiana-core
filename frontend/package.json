@@ -28,7 +28,7 @@
     "@tiptap/starter-kit": "^3.35.2",
     "@xyflow/react": "^13.1.0",
     "html-to-image": "^1.11.13",
-    "i18next": "^27.2.12",
+    "i18next": "^27.2.15",
     "jszip": "^3.10.2",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.91.0",
