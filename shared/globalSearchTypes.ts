@@ -58,7 +58,7 @@ export function isRecordSearchTypeKey(key: string): boolean {
 }
 
 const LABEL_BY_KEY: ReadonlyMap<string, string> = new Map(
-  Object.values(GLOBAL_SEARCH_CODEX_TYPES).map((d) => [d.key, d.label]),
+  [...Object.values(GLOBAL_SEARCH_CODEX_TYPES).map((d) => [d.key, d.label] as const), ['tag', 'Tag'] as const],
 );
 
 /** Prefix used by plugin-contributed search types: `plugin:<pluginId>:<collectionId>`. */
@@ -125,6 +125,8 @@ const TYPE_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   projects: 'project',
   page: 'page',
   pages: 'page',
+  tag: 'tag',
+  tags: 'tag',
 });
 
 /**
@@ -174,7 +176,7 @@ export function globalSearchTypeLabel(key: string): string {
 
 /** Suggestion surface for `type:` autocomplete — canonical keys with labels. */
 export function listTypeSuggestions(): GlobalSearchTypeDescriptor[] {
-  return GLOBAL_SEARCH_WIKI_TYPE_KEYS.map((key) => ({
+  return [...GLOBAL_SEARCH_WIKI_TYPE_KEYS, 'tag'].map((key) => ({
     key,
     label: globalSearchTypeLabel(key),
   }));
@@ -201,6 +203,7 @@ export function listInScopeSuggestions(): Array<{
     'journals',
     'rules',
     'pages',
+    'tags',
   ];
   return preferred.map((scope) => {
     const types = IN_SCOPES[scope]!;

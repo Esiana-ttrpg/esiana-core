@@ -48,6 +48,7 @@ import { CampaignCapabilities } from '@shared/campaignPolicy/capabilities';
 import { pathKeyFromTitle } from '@shared/pathKeyUtils';
 import { isWikiVisibilityVisibleToViewer } from '@shared/narrativeProjection';
 import { useCampaignActor } from '@/hooks/useCampaignActor';
+import { subscribeCampaignTagsChanged } from '@/lib/campaignTagEvents';
 import { EventConsequencesEditor } from '@/components/chronology/EventConsequencesEditor';
 import { resolveCategoryIndexTitleForPage } from '@/lib/wikiCategories';
 import type {
@@ -1306,9 +1307,18 @@ function WikiPageDocument() {
 
   useEffect(() => {
     if (!isDMUser || !campaignHandle) return;
-    fetchCampaignTags(campaignHandle)
+    const loadTags = () => void fetchCampaignTags(campaignHandle)
       .then(setAllCampaignTags)
       .catch(() => setAllCampaignTags([]));
+    loadTags();
+    const unsubscribe = subscribeCampaignTagsChanged(campaignHandle, loadTags);
+    window.addEventListener('focus', loadTags);
+    const refreshInterval = window.setInterval(loadTags, 15_000);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', loadTags);
+      window.clearInterval(refreshInterval);
+    };
   }, [isDMUser, campaignHandle]);
 
   async function handleSaveTags() {

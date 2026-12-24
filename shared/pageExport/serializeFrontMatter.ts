@@ -30,9 +30,7 @@ export function serializeFrontMatter(input: FrontMatterInput): string {
   }
 
   const tags = (input.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
-  if (tags.length === 1) {
-    lines.push(`tags: ${formatYamlValue(tags[0])}`);
-  } else if (tags.length > 1) {
+  if (tags.length > 0) {
     lines.push('tags:');
     for (const tag of tags) {
       lines.push(`  - ${formatYamlValue(tag)}`);

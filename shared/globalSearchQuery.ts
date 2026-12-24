@@ -31,6 +31,8 @@ export interface GlobalSearchParsedFilters {
   /** Validated YYYY-MM-DD calendar dates. */
   before?: string;
   after?: string;
+  /** Canonical tag names used by `tag:` entity filtering. */
+  tagNames?: string[];
   /**
    * Original `in:` scope tokens that contributed type filters (for chips).
    * When present, chips prefer these over raw type keys.
@@ -68,7 +70,7 @@ export interface GlobalSearchFilterChip {
   label: string;
 }
 
-const KNOWN_OPERATORS = new Set(['type', 'in', 'from', 'before', 'after']);
+const KNOWN_OPERATORS = new Set(['type', 'tag', 'tags', 'in', 'from', 'before', 'after']);
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -182,8 +184,8 @@ function scanTokens(raw: string): ScannedToken[] {
           i = j;
           opValue = collapseWhitespace(content);
         }
-        // Empty value (autocomplete in progress) — drop silently.
-        if (!opValue) continue;
+        // Empty tag prefixes are useful for tag browsing and for `tag: value`.
+        if (!opValue && opName !== 'tag' && opName !== 'tags') continue;
         // `-type:character` is not a negated filter; treat as excluded free text.
         if (excluded) {
           tokens.push({
@@ -224,7 +226,21 @@ function applyOperator(
   rawValue: string,
   filters: GlobalSearchParsedFilters,
   warnings: GlobalSearchQueryWarning[],
+  terms: string[],
 ): void {
+  if (op === 'tags') {
+    if (!filters.types) filters.types = [];
+    pushUnique(filters.types, 'tag');
+    if (rawValue.trim()) pushUnique(terms, rawValue.trim().toLowerCase());
+    return;
+  }
+  if (op === 'tag') {
+    if (rawValue.trim()) {
+      if (!filters.tagNames) filters.tagNames = [];
+      pushUnique(filters.tagNames, rawValue.trim().toLowerCase());
+    }
+    return;
+  }
   if (op === 'type') {
     const resolved = resolveTypeAlias(rawValue);
     if (!resolved) {
@@ -281,10 +297,12 @@ export function parseGlobalSearchQuery(rawInput: string): GlobalSearchParsedQuer
   const excludedTerms: string[] = [];
   const filters: GlobalSearchParsedFilters = {};
   const warnings: GlobalSearchQueryWarning[] = [];
+  let pendingTagFilter = false;
 
   for (const token of tokens) {
     if (token.kind === 'operator') {
-      applyOperator(token.value, token.operatorValue ?? '', filters, warnings);
+      applyOperator(token.value, token.operatorValue ?? '', filters, warnings, terms);
+      if (token.value === 'tag' && !(token.operatorValue ?? '').trim()) pendingTagFilter = true;
       continue;
     }
     if (token.excluded) {
@@ -292,8 +310,20 @@ export function parseGlobalSearchQuery(rawInput: string): GlobalSearchParsedQuer
       continue;
     }
     if (token.kind === 'phrase') {
+      if (pendingTagFilter) {
+        if (!filters.tagNames) filters.tagNames = [];
+        pushUnique(filters.tagNames, token.value);
+        pendingTagFilter = false;
+        continue;
+      }
       pushUnique(phrases, token.value);
     } else {
+      if (pendingTagFilter) {
+        if (!filters.tagNames) filters.tagNames = [];
+        pushUnique(filters.tagNames, token.value);
+        pendingTagFilter = false;
+        continue;
+      }
       pushUnique(terms, token.value);
     }
   }

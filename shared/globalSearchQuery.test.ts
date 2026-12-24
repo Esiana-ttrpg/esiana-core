@@ -39,6 +39,21 @@ describe('parseGlobalSearchQuery', () => {
     assert.deepEqual(parsed.filters.types, ['character']);
   });
 
+  it('supports tag catalog and associated entity query prefixes', () => {
+    const catalog = parseGlobalSearchQuery('tags: history');
+    assert.deepEqual(catalog.filters.types, ['tag']);
+    assert.deepEqual(catalog.terms, ['history']);
+    assert.deepEqual(parseGlobalSearchQuery('tags:').filters.types, ['tag']);
+    assert.deepEqual(parseGlobalSearchQuery('type:tag history').filters.types, ['tag']);
+
+    const associated = parseGlobalSearchQuery('tag: history');
+    assert.deepEqual(associated.filters.tagNames, ['history']);
+    assert.deepEqual(associated.terms, []);
+
+    const quoted = parseGlobalSearchQuery('tag:"ancient history"');
+    assert.deepEqual(quoted.filters.tagNames, ['ancient history']);
+  });
+
   it('parses in: scopes', () => {
     const parsed = parseGlobalSearchQuery('in:sessions Besaid');
     assert.deepEqual(parsed.filters.types, ['session-note']);

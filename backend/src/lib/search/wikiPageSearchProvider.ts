@@ -8,7 +8,6 @@ import {
 } from '../discoveryProjectionService.js';
 import {
   buildWikiPageHref,
-  isElevatedWikiRole,
   wikiLinkPeerVisibilityFilter,
 } from '../wikiLinkService.js';
 import {
@@ -82,7 +81,7 @@ async function scoreWikiCandidates(
 ): Promise<InternalSearchResult[]> {
   if (candidateIds.length === 0) return [];
 
-  const isElevated = isElevatedWikiRole(ctx.role);
+  const isElevated = hasElevatedNarrativeView(ctx.actor);
   const peerFilter = wikiLinkPeerVisibilityFilter(isElevated);
   const fuzzyBySourceId = options?.fuzzyBySourceId;
 
@@ -350,7 +349,9 @@ async function scoreWikiCandidates(
       continue;
     }
 
-    const ranked = rankSearchDocument(doc, ctx.query.tokens, ctx.query.text);
+    const ranked = ctx.query.tokens.length === 0 && (ctx.filters.tagIds?.length ?? 0) > 0
+      ? { score: 1000, matchedOn: 'metadata' as const, matchField: null, exactName: false }
+      : rankSearchDocument(doc, ctx.query.tokens, ctx.query.text);
     if (!ranked) continue;
 
     const excerpt =
@@ -501,9 +502,24 @@ export const wikiPageSearchProvider: SearchProvider = {
     await ensureCampaignIndexed(ctx.campaignId);
 
     const tokens = normalizeSearchTokens(ctx.query.tokens);
-    if (tokens.length === 0) return { results: [] };
+    if (tokens.length === 0) {
+      if (!ctx.filters.tagIds?.length) return { results: [] };
+      const pages = await prisma.wikiPage.findMany({
+        where: {
+          campaignId: ctx.campaignId,
+          deletedAt: null,
+          tags: { some: { id: { in: ctx.filters.tagIds } } },
+          ...(hasElevatedNarrativeView(ctx.actor) ? {} : { visibility: { in: [WikiVisibility.PUBLIC, WikiVisibility.PARTY] } }),
+        },
+        select: { id: true },
+        orderBy: [{ title: 'asc' }, { id: 'asc' }],
+        take: ctx.limit * 4,
+      });
+      const results = await scoreWikiCandidates(ctx, pages.map((page) => page.id));
+      return { results: results.slice(0, ctx.limit) };
+    }
 
-    const isElevated = isElevatedWikiRole(ctx.role);
+    const isElevated = hasElevatedNarrativeView(ctx.actor);
     const visibilityIn = isElevated
       ? null
       : [WikiVisibility.PUBLIC, WikiVisibility.PARTY];
@@ -636,6 +652,26 @@ export const wikiPageSearchProvider: SearchProvider = {
     }
 
     results.sort(compareRankedResults);
+
+    if (ctx.filters.tagIds !== undefined && ctx.filters.tagIds !== null) {
+      if (ctx.filters.tagIds.length === 0) results.length = 0;
+      else {
+        const matchingPages = await prisma.wikiPage.findMany({
+          where: {
+            campaignId: ctx.campaignId,
+            id: { in: results.map((result) => result.entityId) },
+            tags: { some: { id: { in: ctx.filters.tagIds } } },
+            deletedAt: null,
+            ...(visibilityIn ? { visibility: { in: visibilityIn } } : {}),
+          },
+          select: { id: true },
+        });
+        const matchingIds = new Set(matchingPages.map((page) => page.id));
+        for (let i = results.length - 1; i >= 0; i -= 1) {
+          if (!matchingIds.has(results[i]!.entityId)) results.splice(i, 1);
+        }
+      }
+    }
 
     const diagnostics: Record<string, unknown> = {
       fuzzy: fuzzyStatus,

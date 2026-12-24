@@ -1,4 +1,5 @@
 import { apiFetch } from './api';
+import { announceCampaignTagsChanged } from './campaignTagEvents';
 import type {
   CategoryMetadata,
   CharacterMetadata,
@@ -1101,10 +1102,12 @@ export async function updateWikiPage(
     tags?: WikiTagInput[];
   },
 ): Promise<WikiPageLayoutPayload> {
-  return apiFetch<WikiPageLayoutPayload>(`/campaigns/${campaignHandle}/wiki/${pageId}`, {
+  const result = await apiFetch<WikiPageLayoutPayload>(`/campaigns/${campaignHandle}/wiki/${pageId}`, {
     method: 'PATCH',
     body: JSON.stringify(input),
   });
+  if (input.tags !== undefined) notifyCampaignTagsChanged(campaignHandle);
+  return result;
 }
 
 export interface WikiTransformResult {
@@ -1140,11 +1143,59 @@ export async function fetchCampaignTags(
 export async function fetchTagsHub(
   campaignHandle: string,
   tagId?: string,
+  usage?: 'all' | 'in-use' | 'unused' | 'no-visible-usage',
 ): Promise<TagsHubPayload> {
-  const query = tagId ? `?tagId=${encodeURIComponent(tagId)}` : '';
+  const params = new URLSearchParams();
+  if (tagId) params.set('tagId', tagId);
+  if (usage && usage !== 'all') params.set('usage', usage);
+  const query = params.size ? `?${params.toString()}` : '';
   return apiFetch<TagsHubPayload>(
     `/campaigns/${campaignHandle}/wiki/tags-hub${query}`,
   );
+}
+
+function notifyCampaignTagsChanged(campaignHandle: string): void {
+  announceCampaignTagsChanged(campaignHandle);
+}
+
+export async function createWikiTag(campaignHandle: string, label: string): Promise<WikiTag> {
+  const data = await apiFetch<{ tag: WikiTag }>(`/campaigns/${campaignHandle}/wiki/tags`, {
+    method: 'POST', body: JSON.stringify({ label }),
+  });
+  notifyCampaignTagsChanged(campaignHandle);
+  return data.tag;
+}
+
+export async function deleteWikiTag(campaignHandle: string, tagId: string): Promise<void> {
+  await apiFetch(`/campaigns/${campaignHandle}/wiki/tags/${tagId}`, { method: 'DELETE' });
+  notifyCampaignTagsChanged(campaignHandle);
+}
+
+export async function bulkDeleteWikiTags(campaignHandle: string, ids: string[]): Promise<void> {
+  await apiFetch(`/campaigns/${campaignHandle}/wiki/tags`, { method: 'DELETE', body: JSON.stringify({ ids }) });
+  notifyCampaignTagsChanged(campaignHandle);
+}
+
+export async function mergeWikiTags(campaignHandle: string, targetId: string, sourceIds: string[]): Promise<void> {
+  await apiFetch(`/campaigns/${campaignHandle}/wiki/tags/merge`, {
+    method: 'POST', body: JSON.stringify({ targetId, sourceIds }),
+  });
+  notifyCampaignTagsChanged(campaignHandle);
+}
+
+export interface ImportedTagReconciliationPreview {
+  pages: Array<{ pageId: string; title: string; tags: string[] }>;
+  limitation: string;
+}
+
+export async function previewImportedTagReconciliation(campaignHandle: string): Promise<ImportedTagReconciliationPreview> {
+  return apiFetch<ImportedTagReconciliationPreview>(`/campaigns/${campaignHandle}/wiki/tags/reconcile/preview`, { method: 'POST' });
+}
+
+export async function applyImportedTagReconciliation(campaignHandle: string): Promise<{ pagesUpdated: number; associationsCreated: number }> {
+  const result = await apiFetch<{ pagesUpdated: number; associationsCreated: number }>(`/campaigns/${campaignHandle}/wiki/tags/reconcile/apply`, { method: 'POST' });
+  notifyCampaignTagsChanged(campaignHandle);
+  return result;
 }
 
 export async function updateWikiTag(
@@ -1159,6 +1210,7 @@ export async function updateWikiTag(
       body: JSON.stringify(input),
     },
   );
+  notifyCampaignTagsChanged(campaignHandle);
   return data.tag;
 }
 
@@ -1176,6 +1228,7 @@ export async function uploadWikiTagIcon(
       body: form,
     },
   );
+  notifyCampaignTagsChanged(campaignHandle);
   return data.tag;
 }
 

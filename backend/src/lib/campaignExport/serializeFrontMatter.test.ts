@@ -34,6 +34,7 @@ test('composeMarkdownDocument round-trips core frontmatter fields', () => {
   assert.equal(parsed.frontMatter.title, 'Test Page');
   assert.equal(parsed.frontMatter.blurb, 'A short summary');
   assert.deepEqual(parsed.frontMatter.tags, ['lore']);
+  assert.match(doc, /tags:\n\s+- lore/);
   assert.equal(parsed.frontMatter.customFields.esiana_id, 'abc123');
   assert.match(parsed.bodyMarkdown, /Hello world/);
 });

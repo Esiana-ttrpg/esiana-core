@@ -46,6 +46,8 @@ export interface SearchStructuredFilters {
   before: Date | null;
   /** True when a before/after filter is active (session-note date semantics). */
   hasDateFilter: boolean;
+  /** Canonical tag IDs resolved inside the current campaign. */
+  tagIds?: string[] | null;
 }
 
 export interface SearchContext {
@@ -115,5 +117,6 @@ export function emptyStructuredFilters(): SearchStructuredFilters {
     after: null,
     before: null,
     hasDateFilter: false,
+    tagIds: null,
   };
 }

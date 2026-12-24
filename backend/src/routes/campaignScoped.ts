@@ -43,6 +43,12 @@ import {
   getThreadHubIndex,
   getTagsHub,
   listCampaignWikiTags,
+  createWikiTag,
+  deleteWikiTag,
+  bulkDeleteWikiTags,
+  mergeWikiTags,
+  previewImportedTagReconciliation,
+  applyImportedTagReconciliation,
   patchWikiTag,
   uploadWikiTagIcon,
   getPlayerSessionSummary,
@@ -922,6 +928,12 @@ campaignScopedRouter.get('/wiki/threads-hub/:pageId', getThreadHubIndex);
 
 campaignScopedRouter.get('/wiki/tags', listCampaignWikiTags);
 campaignScopedRouter.get('/wiki/tags-hub', getTagsHub);
+campaignScopedRouter.post('/wiki/tags', requirePageEditAny, createWikiTag);
+campaignScopedRouter.post('/wiki/tags/merge', requirePageEditAny, mergeWikiTags);
+campaignScopedRouter.post('/wiki/tags/reconcile/preview', requirePageEditAny, previewImportedTagReconciliation);
+campaignScopedRouter.post('/wiki/tags/reconcile/apply', requirePageEditAny, applyImportedTagReconciliation);
+campaignScopedRouter.delete('/wiki/tags', requirePageEditAny, bulkDeleteWikiTags);
+campaignScopedRouter.delete('/wiki/tags/:tagId', requirePageEditAny, deleteWikiTag);
 campaignScopedRouter.patch(
   '/wiki/tags/:tagId',
   requirePageEditAny,

@@ -15,6 +15,7 @@ import {
 } from './searchRanking.js';
 import { wikiPageSearchProvider } from './wikiPageSearchProvider.js';
 import { pluginSearchProvider } from './pluginSearchProvider.js';
+import { tagSearchProvider } from './tagSearchProvider.js';
 import {
   buildTypeCounts,
   shapeSearchResults,
@@ -25,6 +26,7 @@ let providersRegistered = false;
 function ensureCoreProvidersRegistered(): void {
   if (providersRegistered) return;
   registerSearchProvider(wikiPageSearchProvider);
+  registerSearchProvider(tagSearchProvider);
   // Only collections that implement searchForViewer participate. Legacy
   // viewer-unaware search() is never adapted into Global Search.
   registerSearchProvider(pluginSearchProvider);
@@ -51,10 +53,12 @@ export async function searchCampaign(
     types: [],
   };
 
-  if (ctx.query.text.length < GLOBAL_SEARCH_MIN_QUERY_LENGTH) {
+  const browseTags = (ctx.types?.includes('tag') ?? false) && ctx.query.raw.toLowerCase().includes('tags:');
+  const filterByTag = ctx.filters.tagIds !== undefined && ctx.filters.tagIds !== null;
+  if (ctx.query.text.length < GLOBAL_SEARCH_MIN_QUERY_LENGTH && !browseTags && !filterByTag) {
     return empty;
   }
-  if (ctx.query.tokens.length === 0) {
+  if (ctx.query.tokens.length === 0 && !browseTags && !filterByTag) {
     return empty;
   }
 
