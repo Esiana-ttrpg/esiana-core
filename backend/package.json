@@ -63,6 +63,7 @@
     "music-metadata": "^13.0.5",
     "nodemailer": "^10.6.8",
     "openid-client": "^6.9.1",
+    "pdf-lib": "^1.17.1",
     "pg": "^8.16.3",
     "prisma": "7.10.1",
     "sharp": "^0.35.6",

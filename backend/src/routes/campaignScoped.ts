@@ -168,6 +168,7 @@ import {
   listCharacterFields,
   updateCharacterField,
 } from '../controllers/characterFieldsController.js';
+import { exportCharacterSheet } from '../controllers/characterSheetExportController.js';
 import {
   acceptLedgerSuggestionHandler,
   createLedgerEntryHandler,
@@ -977,6 +978,7 @@ campaignScopedRouter.get(
 );
 
 campaignScopedRouter.get('/wiki/:pageId', getWikiPage);
+campaignScopedRouter.get('/wiki/:pageId/character-sheet/export', rateLimitPolicy('expensive'), exportCharacterSheet);
 // Entity-neutral contract. Character-prefixed routes below remain compatibility
 // aliases for existing clients and plugins.
 campaignScopedRouter.get('/wiki/:pageId/entity-pages', listCharacterPages);
