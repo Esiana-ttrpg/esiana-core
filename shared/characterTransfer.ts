@@ -10,14 +10,19 @@ export interface CharacterTransfer {
     name: string;
     title?: string;
     profession?: string;
+    ancestry?: string;
+    background?: string;
   };
   narrative: {
     description?: string;
+    appearance?: string;
     backstory?: string;
     sections: Array<{ title: string; content: string }>;
   };
   artwork?: { mimeType: 'image/png' | 'image/jpeg'; bytes: Uint8Array };
   customFields: CharacterTransferField[];
+  /** Recognized but not automatically persisted mechanics from an imported sheet. */
+  mechanics?: CharacterTransferField[];
 }
 
 export interface CharacterSheetTemplateDefinition {
@@ -33,6 +38,19 @@ export interface CharacterSheetSystemAdapter {
   templates: readonly CharacterSheetTemplateDefinition[];
   map(transfer: CharacterTransfer, template: CharacterSheetTemplateDefinition): {
     values: Readonly<Record<string, string>>;
+    warnings: string[];
+  };
+}
+
+export interface CharacterSheetImportAdapter {
+  systemId: string;
+  supportedTemplateIds: readonly string[];
+  mapFields(fields: readonly { id: string; value: string }[]): {
+    transfer: CharacterTransfer;
+    detectedTemplateId: string | null;
+    detectedSystemId: string | null;
+    extractedFields: Array<CharacterTransferField & { sourceFieldId: string; group: 'identity' | 'narrative' | 'mechanics' | 'unmapped' }>;
+    unmappedFields: CharacterTransferField[];
     warnings: string[];
   };
 }

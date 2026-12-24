@@ -169,6 +169,7 @@ import {
   updateCharacterField,
 } from '../controllers/characterFieldsController.js';
 import { exportCharacterSheet } from '../controllers/characterSheetExportController.js';
+import { previewCharacterSheetImport } from '../controllers/characterSheetImportController.js';
 import {
   acceptLedgerSuggestionHandler,
   createLedgerEntryHandler,
@@ -370,7 +371,7 @@ import {
   previewQuestPublish,
   publishQuest,
 } from '../controllers/narrativePublishController.js';
-import { documentUpload, imageUpload, sidebarIconUpload, tagIconUpload, campaignWizardUpload } from '../lib/multer.js';
+import { characterSheetPdfUpload, documentUpload, imageUpload, sidebarIconUpload, tagIconUpload, campaignWizardUpload } from '../lib/multer.js';
 import { enforceSystemUploadLimit, enforceWizardUploadLimits } from '../middleware/uploadLimit.js';
 import { campaignInviteEmailLimiter, campaignUrlImportLimiter, workshopDraftLimiter } from '../middleware/rateLimit.js';
 import { rateLimitPolicy } from '../lib/rateLimit/index.js';
@@ -1352,6 +1353,15 @@ campaignScopedRouter.post(
   '/wiki/import-markdown-preview',
   requireNonObserverMember,
   previewCreatePageMarkdownImport,
+);
+
+campaignScopedRouter.post(
+  '/wiki/import-character-sheet-preview',
+  requirePageCreate,
+  rateLimitPolicy('expensive'),
+  characterSheetPdfUpload.single('document'),
+  enforceSystemUploadLimit,
+  previewCharacterSheetImport,
 );
 
 campaignScopedRouter.post(
