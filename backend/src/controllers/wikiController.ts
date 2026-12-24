@@ -13,6 +13,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import mammoth from 'mammoth';
 import { prisma } from '../lib/prisma.js';
+import { slugifyTagName } from '../lib/tagUtils.js';
 import {
   resolveCampaignAppearanceProfile,
   serializeAppearanceProfileForApi,
@@ -125,6 +126,7 @@ import {
 } from '../lib/wikiHierarchy.js';
 import {
   syncWikiPageTags,
+  resolveWikiPageTagIds,
   wikiPageVisibilityFilter,
   wikiTagSelect,
   type WikiTagInput,
@@ -409,6 +411,20 @@ const wikiPageSelect = {
 
 function canManageNotebooks(actor: CampaignActor): boolean {
   return canManageNotebooksFromActor(actor);
+}
+
+function defaultTagIconForName(name: string): string {
+  const slug = name.toLowerCase();
+  if (/quest/.test(slug)) return 'scroll-text';
+  if (/npc|character|person|player/.test(slug)) return 'user';
+  if (/location|place|city|town|region|map/.test(slug)) return 'map-pin';
+  if (/item|loot|gear|equipment|treasure/.test(slug)) return 'package';
+  if (/session|note|journal|log/.test(slug)) return 'notebook-pen';
+  if (/enemy|monster|beast|foe/.test(slug)) return 'skull';
+  if (/magic|spell|arcane/.test(slug)) return 'sparkles';
+  if (/faction|guild|org/.test(slug)) return 'users';
+  if (/lore|history|legend/.test(slug)) return 'book-open';
+  return 'tag';
 }
 
 const wikiPageDetailSelect = {
@@ -1852,6 +1868,11 @@ export async function getTagsHub(
 ): Promise<void> {
   const ctx = req.campaign!;
   const canManage = canManageNotebooks(ctx.actor);
+  const associationVisibility = hasElevatedNarrativeView(ctx.actor) ? 'full' : 'restricted';
+  if (req.query.usage === 'unused' && associationVisibility === 'restricted') {
+    res.status(400).json({ error: 'This usage filter is not available' });
+    return;
+  }
   const pageVisibilityWhere = wikiPageVisibilityFilter(
     hasElevatedNarrativeView(ctx.actor),
   );
@@ -1885,12 +1906,23 @@ export async function getTagsHub(
     ...tag,
     pageCount: allTags[index]!.pages.length,
   }));
+  const requestedFilter = req.query.usage === 'in-use' || req.query.usage === 'unused' || req.query.usage === 'no-visible-usage'
+    ? req.query.usage
+    : 'all';
+  const visibleTags = tags.filter((tag) => {
+    if (requestedFilter === 'in-use') return tag.pageCount > 0;
+    if (requestedFilter === 'unused') return associationVisibility === 'full' && tag.pageCount === 0;
+    if (requestedFilter === 'no-visible-usage') return associationVisibility === 'restricted' && tag.pageCount === 0;
+    return true;
+  });
 
   let selectedTagId: string | null = null;
-  if (requestedTagId && tags.some((tag) => tag.id === requestedTagId)) {
+  if (requestedTagId && visibleTags.some((tag) => tag.id === requestedTagId)) {
     selectedTagId = requestedTagId;
   } else {
-    selectedTagId = tags.find((tag) => tag.pageCount > 0)?.id ?? null;
+    selectedTagId = requestedFilter === 'all' || requestedFilter === 'in-use'
+      ? visibleTags.find((tag) => tag.pageCount > 0)?.id ?? null
+      : null;
   }
 
   let pages: Array<{
@@ -1938,7 +1970,127 @@ export async function getTagsHub(
     });
   }
 
-  res.json({ tags, selectedTagId, pages });
+  res.json({ tags: visibleTags, selectedTagId, pages, associationVisibility });
+}
+
+export async function createWikiTag(req: CampaignScopedRequest, res: Response): Promise<void> {
+  const ctx = req.campaign!;
+  if (!canManageNotebooks(ctx.actor)) { res.status(403).json({ error: 'Forbidden' }); return; }
+  const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+  const name = slugifyTagName(label);
+  if (!name || !label) { res.status(400).json({ error: 'Tag name cannot be empty' }); return; }
+  try {
+    const tag = await prisma.tag.create({ data: { campaignId: ctx.campaignId, name, label }, select: wikiTagSelect });
+    const [enriched] = await formatTagsForApiEnriched([tag]);
+    res.status(201).json({ tag: enriched });
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'P2002') { res.status(409).json({ error: 'A tag with that name already exists' }); return; }
+    throw err;
+  }
+}
+
+export async function deleteWikiTag(req: CampaignScopedRequest, res: Response): Promise<void> {
+  const ctx = req.campaign!;
+  if (!canManageNotebooks(ctx.actor)) { res.status(403).json({ error: 'Forbidden' }); return; }
+  const tagId = String(req.params.tagId).trim();
+  const existing = await prisma.tag.findFirst({ where: { id: tagId, campaignId: ctx.campaignId }, select: { id: true, icon: true } });
+  if (!existing) { res.status(404).json({ error: 'Tag not found' }); return; }
+  await prisma.tag.delete({ where: { id: tagId } });
+  await releaseTagIconAsset(ctx.campaignId, existing.icon, tagId);
+  res.json({ deleted: true });
+}
+
+export async function bulkDeleteWikiTags(req: CampaignScopedRequest, res: Response): Promise<void> {
+  const ctx = req.campaign!;
+  if (!canManageNotebooks(ctx.actor)) { res.status(403).json({ error: 'Forbidden' }); return; }
+  const rawIds: unknown = req.body?.ids;
+  const ids: string[] = Array.isArray(rawIds) ? [...new Set(rawIds.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean))] : [];
+  if (!ids.length) { res.status(400).json({ error: 'Choose at least one tag' }); return; }
+  const tags = await prisma.tag.findMany({ where: { campaignId: ctx.campaignId, id: { in: ids } }, select: { id: true, icon: true } });
+  if (tags.length !== ids.length) { res.status(404).json({ error: 'One or more tags were not found' }); return; }
+  await prisma.tag.deleteMany({ where: { campaignId: ctx.campaignId, id: { in: ids } } });
+  for (const tag of tags) await releaseTagIconAsset(ctx.campaignId, tag.icon, tag.id);
+  res.json({ deleted: tags.length });
+}
+
+export async function mergeWikiTags(req: CampaignScopedRequest, res: Response): Promise<void> {
+  const ctx = req.campaign!;
+  if (!canManageNotebooks(ctx.actor)) { res.status(403).json({ error: 'Forbidden' }); return; }
+  const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId.trim() : '';
+  const rawSourceIds: unknown = req.body?.sourceIds;
+  const sourceIds: string[] = Array.isArray(rawSourceIds) ? [...new Set(rawSourceIds.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter(Boolean))] : [];
+  if (!targetId || sourceIds.length === 0 || sourceIds.includes(targetId)) { res.status(400).json({ error: 'Choose a target and at least one different source tag' }); return; }
+  const rows = await prisma.tag.findMany({ where: { campaignId: ctx.campaignId, id: { in: [targetId, ...sourceIds] } }, select: { id: true, icon: true } });
+  if (rows.length !== sourceIds.length + 1) { res.status(404).json({ error: 'One or more tags were not found' }); return; }
+  await prisma.$transaction(async (tx) => {
+    const pages = await tx.wikiPage.findMany({ where: { campaignId: ctx.campaignId, tags: { some: { id: { in: sourceIds } } } }, select: { id: true } });
+    for (const page of pages) await tx.wikiPage.update({ where: { id: page.id }, data: { tags: { connect: { id: targetId } } } });
+    await tx.tag.deleteMany({ where: { campaignId: ctx.campaignId, id: { in: sourceIds } } });
+  });
+  for (const row of rows.filter((tag) => sourceIds.includes(tag.id))) await releaseTagIconAsset(ctx.campaignId, row.icon, row.id);
+  res.json({ merged: sourceIds.length });
+}
+
+async function buildImportedTagReconciliationPreview(
+  campaignId: string,
+  visiblePagesWhere?: Prisma.WikiPageWhereInput,
+) {
+  const pages = await prisma.wikiPage.findMany({
+    where: { campaignId, deletedAt: null, ...(visiblePagesWhere ?? {}) },
+    select: { id: true, title: true, metadata: true, tags: { select: { name: true } } },
+  });
+  const rows: Array<{ pageId: string; title: string; tags: string[] }> = [];
+  for (const page of pages) {
+    const metadata = page.metadata as { importMetadata?: { tags?: unknown } } | null;
+    const imported = metadata?.importMetadata?.tags;
+    if (!Array.isArray(imported)) continue;
+    const assigned = new Set(page.tags.map((tag) => tag.name));
+    const missing = [...new Set(imported.filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).map((value) => value.trim()))]
+      .filter((label) => !assigned.has(slugifyTagName(label)));
+    if (missing.length) rows.push({ pageId: page.id, title: page.title, tags: missing });
+  }
+  return rows;
+}
+
+export async function previewImportedTagReconciliation(req: CampaignScopedRequest, res: Response): Promise<void> {
+  const ctx = req.campaign!;
+  if (!canManageNotebooks(ctx.actor)) { res.status(403).json({ error: 'Forbidden' }); return; }
+  const pages = await buildImportedTagReconciliationPreview(
+    ctx.campaignId,
+    wikiPageVisibilityFilter(hasElevatedNarrativeView(ctx.actor)),
+  );
+  res.json({ pages, limitation: 'Import metadata does not record later tag removals or renames. Applying this preview may restore a tag that was intentionally removed or recreate its historical name.' });
+}
+
+export async function applyImportedTagReconciliation(req: CampaignScopedRequest, res: Response): Promise<void> {
+  const ctx = req.campaign!;
+  if (!canManageNotebooks(ctx.actor)) { res.status(403).json({ error: 'Forbidden' }); return; }
+  const visibleWhere = wikiPageVisibilityFilter(hasElevatedNarrativeView(ctx.actor));
+  const preview = await buildImportedTagReconciliationPreview(ctx.campaignId, visibleWhere);
+  const result = await prisma.$transaction(async (tx) => {
+    let pagesUpdated = 0;
+    let associationsCreated = 0;
+    for (const page of preview) {
+      const current = await tx.wikiPage.findFirst({
+        where: { id: page.pageId, campaignId: ctx.campaignId, deletedAt: null, ...(visibleWhere ?? {}) },
+        select: { id: true, tags: { select: { name: true } } },
+      });
+      if (!current) continue;
+      const currentNames = new Set(current.tags.map((tag) => tag.name));
+      const missingLabels = page.tags.filter((label) => !currentNames.has(slugifyTagName(label)));
+      if (!missingLabels.length) continue;
+      const tagIds = await resolveWikiPageTagIds(ctx.campaignId, missingLabels.map((label) => ({ label })), tx);
+      if (!tagIds.length) continue;
+      await tx.wikiPage.update({
+        where: { id: current.id },
+        data: { tags: { connect: tagIds.map((id) => ({ id })) } },
+      });
+      pagesUpdated += 1;
+      associationsCreated += tagIds.length;
+    }
+    return { pagesUpdated, associationsCreated };
+  });
+  res.json(result);
 }
 
 export async function patchWikiTag(
@@ -1953,6 +2105,7 @@ export async function patchWikiTag(
 
   const tagId = String(req.params.tagId).trim();
   const body = req.body as {
+    name?: string;
     label?: string;
     icon?: string | null;
     color?: string | null;
@@ -1960,7 +2113,7 @@ export async function patchWikiTag(
 
   const existing = await prisma.tag.findFirst({
     where: { id: tagId, campaignId: ctx.campaignId },
-    select: { id: true, icon: true },
+    select: { id: true, name: true, label: true, icon: true },
   });
   if (!existing) {
     res.status(404).json({ error: 'Tag not found' });
@@ -1968,18 +2121,21 @@ export async function patchWikiTag(
   }
 
   const data: {
+    name?: string;
     label?: string;
     icon?: string | null;
     color?: string | null;
   } = {};
 
-  if (body.label !== undefined) {
+  if (body.name !== undefined || body.label !== undefined) {
     const label = typeof body.label === 'string' ? body.label.trim() : '';
-    if (!label) {
-      res.status(400).json({ error: 'label cannot be empty' });
-      return;
-    }
+    const name = slugifyTagName(typeof body.name === 'string' ? body.name : label);
+    if (!name || !label) { res.status(400).json({ error: 'name and label cannot be empty' }); return; }
+    data.name = name;
     data.label = label;
+    if (existing.name !== name && !existing.icon) {
+      data.icon = `lucide:${defaultTagIconForName(existing.name)}`;
+    }
   }
 
   if (body.icon !== undefined) {
@@ -2023,6 +2179,17 @@ export async function patchWikiTag(
   const nextIcon =
     data.icon !== undefined ? data.icon : previousIcon;
 
+  let updated;
+  try {
+    updated = await prisma.tag.update({ where: { id: tagId }, data, select: wikiTagSelect });
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'P2002' && data.name) {
+      res.status(409).json({ error: 'A tag with that name already exists' });
+      return;
+    }
+    throw err;
+  }
+
   if (
     previousIcon &&
     previousIcon !== nextIcon &&
@@ -2030,12 +2197,6 @@ export async function patchWikiTag(
   ) {
     await releaseTagIconAsset(ctx.campaignId, previousIcon, tagId);
   }
-
-  const updated = await prisma.tag.update({
-    where: { id: tagId },
-    data,
-    select: wikiTagSelect,
-  });
 
   const [enriched] = await formatTagsForApiEnriched([updated]);
   res.json({ tag: enriched });
@@ -4918,35 +5079,41 @@ export async function uploadSessionNotePage(
           customFields: parsedFrontMatter.frontMatter.customFields,
         }
       : null;
-  const page = await prisma.wikiPage.create({
-    data: {
-      campaignId: ctx.campaignId,
-      parentId: sessionRoot.id,
-      title: resolvedTitle.slice(0, 120),
-      visibility: WikiVisibility.PARTY,
-      templateType: 'SESSION_NOTE',
-      metadata:
-        req.user?.id || importMetadata
-          ? ({
-              ...(req.user?.id ? { sessionNoteAuthorId: req.user.id } : {}),
-              ...(importMetadata ? { importMetadata } : {}),
-            } as any)
-          : undefined,
-      blocks: [
-        {
-          id: 'session-note-body',
-          type: 'text-tiptap',
-          x: 0,
-          y: 0,
-          w: 12,
-          h: 10,
-          isPrivate: false,
-          visibility: WikiVisibility.PARTY,
-          content: { markdown: content.trim() },
-        },
-      ] as any,
-    },
-    select: { id: true, title: true, updatedAt: true },
+  const page = await prisma.$transaction(async (tx) => {
+    const tagIds = parsedFrontMatter
+      ? await resolveWikiPageTagIds(ctx.campaignId, parsedFrontMatter.frontMatter.tags.map((label) => ({ label })), tx)
+      : [];
+    return tx.wikiPage.create({
+      data: {
+        campaignId: ctx.campaignId,
+        parentId: sessionRoot.id,
+        title: resolvedTitle.slice(0, 120),
+        visibility: WikiVisibility.PARTY,
+        templateType: 'SESSION_NOTE',
+        metadata:
+          req.user?.id || importMetadata
+            ? ({
+                ...(req.user?.id ? { sessionNoteAuthorId: req.user.id } : {}),
+                ...(importMetadata ? { importMetadata } : {}),
+              } as any)
+            : undefined,
+        blocks: [
+          {
+            id: 'session-note-body',
+            type: 'text-tiptap',
+            x: 0,
+            y: 0,
+            w: 12,
+            h: 10,
+            isPrivate: false,
+            visibility: WikiVisibility.PARTY,
+            content: { markdown: content.trim() },
+          },
+        ] as any,
+        ...(tagIds.length ? { tags: { connect: tagIds.map((id) => ({ id })) } } : {}),
+      },
+      select: { id: true, title: true, updatedAt: true },
+    });
   });
 
   const noteBlocks = [

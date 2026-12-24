@@ -32,6 +32,7 @@ describe('markdownPackImporter', () => {
       templateType: 'OBJECTIVE',
       visibility: 'Party',
       body: '',
+      tags: [],
       customFields: {},
     };
     const parent = {
@@ -42,6 +43,7 @@ describe('markdownPackImporter', () => {
       templateType: 'QUEST',
       visibility: 'Party',
       body: '',
+      tags: [],
       customFields: {},
     };
     const ordered = sortPackPagesForInsert([child, parent]);

@@ -169,6 +169,7 @@ export type WikiTagInput = {
 };
 
 export type WikiTagAppearanceUpdate = {
+  name?: string;
   label?: string;
   icon?: string | null;
   color?: string | null;
@@ -210,6 +211,7 @@ export interface TagsHubPayload {
   tags: WikiTagWithCount[];
   selectedTagId: string | null;
   pages: TagsHubPageEntry[];
+  associationVisibility?: 'full' | 'restricted';
 }
 
 export interface SessionNoteMetadata {

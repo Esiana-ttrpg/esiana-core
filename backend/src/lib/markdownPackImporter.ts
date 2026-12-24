@@ -16,6 +16,7 @@ import {
   resolvePageMetadataSlugRefs,
 } from './pageMetadataRoundTrip.js';
 import { reconcileCharacterIndexFromMetadata } from './characterMetadata.js';
+import { resolveWikiPageTagIds } from './wikiTags.js';
 import {
   normalizeWikiPageTemplateFields,
   readEntityCategoryFromMetadata,
@@ -48,6 +49,7 @@ interface IndexedPackPage {
   templateType: string;
   visibility: string;
   body: string;
+  tags: string[];
   customFields: Record<string, string>;
   slug: string;
 }
@@ -169,6 +171,7 @@ export async function importMarkdownPagesFromPack(options: {
       templateType,
       visibility,
       body: parsed.bodyMarkdown,
+      tags: parsed.frontMatter.tags,
       customFields,
       slug,
     });
@@ -224,6 +227,7 @@ export async function importMarkdownPagesFromPack(options: {
       visibility: page.visibility,
       metadata: normalized.metadata,
       blocks,
+      tags: page.tags,
       ...temporalTimestamps,
     };
   });
@@ -231,9 +235,14 @@ export async function importMarkdownPagesFromPack(options: {
   const chunkSize = 25;
   for (let offset = 0; offset < rows.length; offset += chunkSize) {
     const chunk = rows.slice(offset, offset + chunkSize);
-    await prisma.$transaction(
-      chunk.map((row) =>
-        prisma.wikiPage.create({
+    await prisma.$transaction(async (tx) => {
+      for (const row of chunk) {
+        const tagIds = await resolveWikiPageTagIds(
+          options.campaignId,
+          row.tags.map((label) => ({ label })),
+          tx,
+        );
+        await tx.wikiPage.create({
           data: {
             id: row.id,
             campaignId: options.campaignId,
@@ -243,12 +252,13 @@ export async function importMarkdownPagesFromPack(options: {
             visibility: row.visibility,
             metadata: row.metadata as never,
             blocks: row.blocks as never,
+            ...(tagIds.length ? { tags: { connect: tagIds.map((id) => ({ id })) } } : {}),
             ...(row.createdAt ? { createdAt: row.createdAt } : {}),
             ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
           },
-        }),
-      ),
-    );
+        });
+      }
+    });
   }
 
   return { importedPageCount: rows.length, slugToPageId };

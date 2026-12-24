@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseMarkdownFrontMatter } from '../markdownFrontMatter.js';
 import { wikiPageToMarkdown } from './wikiPageToMarkdown.js';
 
 const assetLookup = {
@@ -21,7 +22,7 @@ test('wikiPageToMarkdown concatenates text blocks and rewrites mentions', () => 
       templateType: 'DEFAULT',
       visibility: 'Party',
       tagNames: ['quest'],
-      metadata: null,
+      metadata: { importMetadata: { tags: ['historical-only'] } },
       blocks: [
         {
           id: 'b1',
@@ -45,7 +46,8 @@ test('wikiPageToMarkdown concatenates text blocks and rewrites mentions', () => 
   );
 
   assert.match(result.markdown, /esiana_id: page-1/);
-  assert.match(result.markdown, /tags:/);
+  assert.match(result.markdown, /tags:\n\s+- quest/);
+  assert.deepEqual(parseMarkdownFrontMatter(result.markdown).frontMatter.tags, ['quest']);
   assert.match(result.markdown, /\[\[Target Page\]\]/);
   assert.match(result.markdown, /Second paragraph/);
   assert.match(result.markdown, /\n---\n/);

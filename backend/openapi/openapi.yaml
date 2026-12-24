@@ -5546,7 +5546,7 @@ paths:
             type: string
             minLength: 2
             maxLength: 256
-          description: Free-text query (queries under 2 characters return empty)
+          description: "Free text plus tag operators: `tags: history` searches tag records; `tag: history` filters associated entities."
         - name: type
           in: query
           required: false
@@ -20252,6 +20252,43 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
       description: "Authorization: Authenticated application user or API token; Membership in the addressed campaign; Resource-level visibility and ownership checks performed by the controller/service."
+    post:
+      tags: [Wiki]
+      summary: Create an unassigned campaign tag
+      operationId: createCampaignWikiTag
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/campaignHandle" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              properties:
+                label: { type: string, minLength: 1 }
+      responses:
+        "201": { description: Tag created, content: { application/json: { schema: { $ref: "#/components/schemas/ApiResponse" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Canonical tag name already exists }
+    delete:
+      tags: [Wiki]
+      summary: Delete campaign tags and preserve pages
+      operationId: bulkDeleteCampaignWikiTags
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/campaignHandle" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        "200": { description: Tags deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/campaigns/{campaignHandle}/wiki/tags-hub:
     get:
       tags:
@@ -20273,6 +20310,12 @@ paths:
           required: true
           schema:
             type: string
+        - name: usage
+          in: query
+          schema:
+            type: string
+            enum: [all, in-use, unused, no-visible-usage]
+          description: Visibility-aware usage filter. Restricted callers cannot request unused.
       responses:
         "200":
           description: Successful response
@@ -20293,6 +20336,48 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
       description: "Authorization: Authenticated application user or API token; Membership in the addressed campaign; Resource-level visibility and ownership checks performed by the controller/service."
+  /api/campaigns/{campaignHandle}/wiki/tags/merge:
+    post:
+      tags: [Wiki]
+      summary: Merge campaign tags
+      operationId: mergeCampaignWikiTags
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/campaignHandle" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetId, sourceIds]
+              properties:
+                targetId: { type: string }
+                sourceIds: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        "200": { description: Associations merged and duplicate links removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/campaigns/{campaignHandle}/wiki/tags/reconcile/preview:
+    post:
+      tags: [Wiki]
+      summary: Preview imported tag recovery
+      description: Read-only preview filtered to the caller's visible pages. Historical metadata cannot distinguish intentional removals or renames.
+      operationId: previewImportedWikiTagRecovery
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/campaignHandle" }]
+      responses:
+        "200": { description: Preview of recoverable tag associations }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/campaigns/{campaignHandle}/wiki/tags/reconcile/apply:
+    post:
+      tags: [Wiki]
+      summary: Apply imported tag recovery
+      operationId: applyImportedWikiTagRecovery
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/campaignHandle" }]
+      responses:
+        "200": { description: Missing visible associations recovered }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/campaigns/{campaignHandle}/wiki/tags/{tagId}:
     patch:
       tags:
@@ -20347,6 +20432,21 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
       description: "Authorization: Authenticated application user or API token; Membership in the addressed campaign; Campaign page-edit capability; Resource-level visibility and ownership checks performed by the controller/service."
+    delete:
+      tags: [Wiki]
+      summary: Delete a campaign tag
+      operationId: deleteCampaignWikiTag
+      security: [{ cookieAuth: [] }, { bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/campaignHandle"
+        - name: tagId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Tag deleted while associated pages remain }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/campaigns/{campaignHandle}/wiki/tags/{tagId}/icon:
     post:
       tags:

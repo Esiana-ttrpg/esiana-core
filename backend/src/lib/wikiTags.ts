@@ -62,6 +62,7 @@ function normalizeTagInput(
 export async function resolveWikiPageTagIds(
   campaignId: string,
   tagInputs: WikiTagInput[],
+  client: Prisma.TransactionClient | typeof prisma = prisma,
 ): Promise<string[]> {
   const ids: string[] = [];
   const seen = new Set<string>();
@@ -71,7 +72,7 @@ export async function resolveWikiPageTagIds(
       const id = input.id.trim();
       if (!id || seen.has(id)) continue;
 
-      const existing = await prisma.tag.findFirst({
+      const existing = await client.tag.findFirst({
         where: { id, campaignId },
         select: { id: true },
       });
@@ -86,7 +87,7 @@ export async function resolveWikiPageTagIds(
     const normalized = normalizeTagInput(input);
     if (!normalized) continue;
 
-    const tag = await prisma.tag.upsert({
+    const tag = await client.tag.upsert({
       where: {
         campaignId_name: {
           campaignId,
@@ -98,9 +99,9 @@ export async function resolveWikiPageTagIds(
         name: normalized.name,
         label: normalized.label,
       },
-      update: {
-        label: normalized.label,
-      },
+      // Existing identity and appearance belong to the campaign tag record.
+      // Resolving another spelling must not silently rename or restyle it.
+      update: {},
       select: { id: true },
     });
 

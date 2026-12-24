@@ -1,4 +1,4 @@
-import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { campaignWikiPath } from '@/lib/campaignPaths';
 import { CampaignWorkspace } from '@shared/campaignWorkspace';
 import { useTranslation } from 'react-i18next';
@@ -43,6 +43,7 @@ export function WorkspaceIndexPage() {
   const { t } = useTranslation();
   const params = useParams<{ campaignHandle?: string }>();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const campaignHandle = readCampaignHandle(params);
   const segment = workspaceSegmentFromCampaignPath(location.pathname, campaignHandle) ?? '';
   const route = resolveWorkspaceRoute(segment);
@@ -109,7 +110,7 @@ export function WorkspaceIndexPage() {
   }
 
   if (segment === 'tags') {
-    return <TagsHubView campaignHandle={campaignHandle} />;
+    return <TagsHubView campaignHandle={campaignHandle} initialTagId={searchParams.get('tagId') ?? undefined} />;
   }
 
   if (categoryPageId) {

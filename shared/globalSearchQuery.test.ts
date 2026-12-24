@@ -8,6 +8,7 @@ import {
   setTypeFilterInQuery,
   stripFilterFromQuery,
 } from './globalSearchQuery.js';
+import { listInScopeSuggestions } from './globalSearchTypes.js';
 
 describe('parseGlobalSearchQuery', () => {
   it('parses plain text', () => {
@@ -37,6 +38,21 @@ describe('parseGlobalSearchQuery', () => {
     const parsed = parseGlobalSearchQuery('Besaid type:character');
     assert.deepEqual(parsed.terms, ['besaid']);
     assert.deepEqual(parsed.filters.types, ['character']);
+  });
+
+  it('supports tag catalog and associated entity query prefixes', () => {
+    const catalog = parseGlobalSearchQuery('tags: history');
+    assert.deepEqual(catalog.filters.types, ['tag']);
+    assert.deepEqual(catalog.terms, ['history']);
+    assert.deepEqual(parseGlobalSearchQuery('tags:').filters.types, ['tag']);
+    assert.deepEqual(parseGlobalSearchQuery('type:tag history').filters.types, ['tag']);
+
+    const associated = parseGlobalSearchQuery('tag: history');
+    assert.deepEqual(associated.filters.tagNames, ['history']);
+    assert.deepEqual(associated.terms, []);
+
+    const quoted = parseGlobalSearchQuery('tag:"ancient history"');
+    assert.deepEqual(quoted.filters.tagNames, ['ancient history']);
   });
 
   it('parses in: scopes', () => {
@@ -177,6 +193,17 @@ describe('parseGlobalSearchQuery', () => {
 
     const fromTab = setTypeFilterInQuery('Besaid', 'character');
     assert.equal(fromTab, 'Besaid type:character');
+  });
+
+  it('preserves attached tags search text when removing or replacing the tag type filter', () => {
+    assert.equal(setTypeFilterInQuery('tags:history', null), 'history');
+    assert.equal(setTypeFilterInQuery('tags:history', 'location'), 'history type:location');
+    assert.equal(stripFilterFromQuery('tags:history', { kind: 'type', value: 'tag', label: 'Tag' }), 'history');
+    assert.equal(stripFilterFromQuery('tags:"ancient history"', { kind: 'type', value: 'tag', label: 'Tag' }), '"ancient history"');
+  });
+
+  it('provides a canonical type list for the tags scope suggestion', () => {
+    assert.deepEqual(listInScopeSuggestions().find((item) => item.scope === 'tags')?.types, ['tag']);
   });
 
   it('preserves exclusions when rewriting type filter', () => {

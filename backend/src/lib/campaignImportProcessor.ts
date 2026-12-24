@@ -22,6 +22,7 @@ import {
 } from './kankaMapBootstrap.js';
 import { reconcileCharacterIndexFromMetadata } from './characterMetadata.js';
 import { prisma } from './prisma.js';
+import { resolveWikiPageTagIds } from './wikiTags.js';
 import { env } from '../config/env.js';
 import { importFromPackBuffer } from './assetImport.js';
 import { parseMarkdownFrontMatter } from './markdownFrontMatter.js';
@@ -929,22 +930,25 @@ export async function processCampaignImportZip(
     const chunkSize = 25;
     for (let offset = 0; offset < preparedRows.length; offset += chunkSize) {
       const chunk = preparedRows.slice(offset, offset + chunkSize);
-      await prisma.$transaction(
-        chunk.map((row) =>
-          existingWikiPageIds.has(row.id)
-            ? prisma.wikiPage.update({
-                where: { id: row.id },
-                data: wikiPageData(row) as any,
-              })
-            : prisma.wikiPage.create({
-                data: {
-                  id: row.id,
-                  campaignId,
-                  ...wikiPageData(row),
-                } as any,
-              }),
-        ),
-      );
+      await prisma.$transaction(async (tx) => {
+        for (const row of chunk) {
+          const metadata = row.metadata as { importMetadata?: { tags?: unknown } } | null;
+          const rawTags = metadata?.importMetadata?.tags;
+          const names = Array.isArray(rawTags) ? rawTags.filter((value): value is string => typeof value === 'string' && Boolean(value.trim())) : [];
+          const tagIds = names.length
+            ? await resolveWikiPageTagIds(campaignId, names.map((name) => ({ label: name })), tx)
+            : [];
+          const data = {
+            ...wikiPageData(row),
+            ...(tagIds.length ? { tags: { connect: tagIds.map((id) => ({ id })) } } : {}),
+          } as any;
+          if (existingWikiPageIds.has(row.id)) {
+            await tx.wikiPage.update({ where: { id: row.id }, data });
+          } else {
+            await tx.wikiPage.create({ data: { id: row.id, campaignId, ...data } });
+          }
+        }
+      });
     }
 
     if (importFormat === 'kanka-json' && kankaIndex && kankaMapBootstrapRows.length > 0) {

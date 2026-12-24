@@ -14,6 +14,8 @@ import {
 import { resolveSearchAuthors } from '../lib/search/searchAuthorResolver.js';
 import { searchCampaign } from '../lib/search/searchService.js';
 import { hasTypeOperators } from '../../../shared/globalSearchQuery.js';
+import { slugifyTagName } from '../lib/tagUtils.js';
+import { prisma } from '../lib/prisma.js';
 
 function parseTypeFilter(raw: unknown): string[] | null {
   if (raw == null || raw === '') return null;
@@ -68,6 +70,15 @@ export async function searchCampaignContent(
     filters.before = isoDateOnlyToUtcDate(query.parsed.filters.before);
   }
   filters.hasDateFilter = filters.after != null || filters.before != null;
+  const requestedTagNames = query.parsed.filters.tagNames ?? [];
+  if (requestedTagNames.length > 0) {
+    const names = requestedTagNames.map(slugifyTagName).filter(Boolean);
+    const tagRows = await prisma.tag.findMany({
+      where: { campaignId: ctx.campaignId, name: { in: names } },
+      select: { id: true },
+    });
+    filters.tagIds = tagRows.map((row) => row.id);
+  }
 
   const explainRaw = String(req.query.explain ?? '').toLowerCase();
   const explainRequested = explainRaw === '1' || explainRaw === 'true';
