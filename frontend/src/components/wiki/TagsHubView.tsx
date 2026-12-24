@@ -62,9 +62,12 @@ export function TagsHubView({ campaignHandle, initialTagId }: TagsHubViewProps) 
   const lastRequestedTagId = useRef<string | undefined>(initialTagId);
   const requestId = useRef(0);
   const loadedCampaign = useRef(campaignHandle);
+  const usageRef = useRef(usage);
+  usageRef.current = usage;
 
   const loadHub = useCallback(
-    async (tagId?: string) => {
+    async (tagId?: string, options: { blocking?: boolean } = {}) => {
+      const blocking = options.blocking ?? false;
       const currentRequest = ++requestId.current;
       if (loadedCampaign.current !== campaignHandle) {
         loadedCampaign.current = campaignHandle;
@@ -72,28 +75,31 @@ export function TagsHubView({ campaignHandle, initialTagId }: TagsHubViewProps) 
         setSelectedTagId(null);
       }
       lastRequestedTagId.current = tagId;
-      setLoading(true);
-      setError(null);
-      setPages([]);
+      if (blocking) {
+        setLoading(true);
+        setError(null);
+        setPages([]);
+      }
       try {
-        const data = await fetchTagsHub(campaignHandle, tagId, usage);
+        const data = await fetchTagsHub(campaignHandle, tagId, usageRef.current);
         if (currentRequest !== requestId.current) return;
+        setError(null);
         setTags(data.tags ?? []);
         setAssociationVisibility(data.associationVisibility ?? 'restricted');
         setSelectedTagId(data.selectedTagId);
         setPages(data.pages ?? []);
       } catch (err) {
         if (currentRequest !== requestId.current) return;
-        setError(err instanceof Error ? err.message : 'Failed to load tags');
+        if (blocking) setError(err instanceof Error ? err.message : 'Failed to load tags');
       } finally {
-        if (currentRequest === requestId.current) setLoading(false);
+        if (blocking && currentRequest === requestId.current) setLoading(false);
       }
     },
-    [campaignHandle, usage],
+    [campaignHandle],
   );
 
   useEffect(() => {
-    void loadHub(initialTagId);
+    void loadHub(initialTagId, { blocking: true });
     const refreshOnFocus = () => void loadHub(lastRequestedTagId.current);
     const unsubscribe = subscribeCampaignTagsChanged(campaignHandle, refreshOnFocus);
     window.addEventListener('focus', refreshOnFocus);
@@ -106,10 +112,17 @@ export function TagsHubView({ campaignHandle, initialTagId }: TagsHubViewProps) 
     };
   }, [loadHub, initialTagId]);
 
+  const previousUsage = useRef(usage);
+  useEffect(() => {
+    if (previousUsage.current === usage) return;
+    previousUsage.current = usage;
+    void loadHub(lastRequestedTagId.current);
+  }, [loadHub, usage]);
+
   function handleSelectTag(tagId: string) {
     setSelectedTagId(tagId);
     setSearchQuery('');
-    void loadHub(tagId);
+    void loadHub(tagId, { blocking: true });
   }
 
   function handleTagUpdated(updated: WikiTag) {
@@ -265,7 +278,7 @@ export function TagsHubView({ campaignHandle, initialTagId }: TagsHubViewProps) 
       {tags.length > 0 ? (
         <section>
           <div className="flex flex-wrap gap-2">
-            {(selectedTagId ? tags : filteredTags).map((tag) => (
+            {filteredTags.map((tag) => (
               <div key={tag.id} className="flex items-center gap-1">
                 {canManage ? <input aria-label={`Select ${tag.label}`} type="checkbox" checked={selectedIds.includes(tag.id)} onChange={(event) => setSelectedIds((ids) => event.target.checked ? [...ids, tag.id] : ids.filter((id) => id !== tag.id))} /> : null}
                 <TagChip name={tag.name} label={tag.label} icon={tag.icon}
@@ -280,7 +293,7 @@ export function TagsHubView({ campaignHandle, initialTagId }: TagsHubViewProps) 
       {error ? (
         <div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-400">
           <p>{error}</p>
-          <button type="button" className="mt-2 underline" onClick={() => void loadHub(lastRequestedTagId.current)}>
+          <button type="button" className="mt-2 underline" onClick={() => void loadHub(lastRequestedTagId.current, { blocking: true })}>
             Try again
           </button>
           {lastRequestedTagId.current ? (

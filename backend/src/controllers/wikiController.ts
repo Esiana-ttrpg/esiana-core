@@ -2179,14 +2179,6 @@ export async function patchWikiTag(
   const nextIcon =
     data.icon !== undefined ? data.icon : previousIcon;
 
-  if (
-    previousIcon &&
-    previousIcon !== nextIcon &&
-    previousIcon.startsWith('asset:')
-  ) {
-    await releaseTagIconAsset(ctx.campaignId, previousIcon, tagId);
-  }
-
   let updated;
   try {
     updated = await prisma.tag.update({ where: { id: tagId }, data, select: wikiTagSelect });
@@ -2196,6 +2188,14 @@ export async function patchWikiTag(
       return;
     }
     throw err;
+  }
+
+  if (
+    previousIcon &&
+    previousIcon !== nextIcon &&
+    previousIcon.startsWith('asset:')
+  ) {
+    await releaseTagIconAsset(ctx.campaignId, previousIcon, tagId);
   }
 
   const [enriched] = await formatTagsForApiEnriched([updated]);

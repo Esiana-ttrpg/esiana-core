@@ -151,6 +151,7 @@ const IN_SCOPES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   arcs: ['arc'],
   journals: ['journal'],
   pages: ['page'],
+  tags: ['tag'],
   rules: ['rule-resource'],
 });
 

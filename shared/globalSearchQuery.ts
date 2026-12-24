@@ -424,9 +424,13 @@ export function stripFilterFromQuery(
     const op = token.value;
     const opValue = token.operatorValue ?? '';
     let matches = false;
+    let preserveOperatorValue = false;
     if (chip.kind === 'type' && op === 'type') {
       const resolved = resolveTypeAlias(opValue);
       matches = resolved === chip.value;
+    } else if (chip.kind === 'type' && op === 'tags') {
+      matches = chip.value === 'tag';
+      preserveOperatorValue = matches;
     } else if (chip.kind === 'in' && op === 'in') {
       matches = opValue.trim().toLowerCase() === chip.value.toLowerCase();
     } else if (chip.kind === 'from' && op === 'from') {
@@ -438,6 +442,10 @@ export function stripFilterFromQuery(
       matches = parseIsoDateOnly(opValue) === chip.value;
     }
     if (!matches) keep.push({ start: token.start, end: token.end });
+    else if (preserveOperatorValue) {
+      const valueStart = token.start + op.length + 1;
+      if (valueStart < token.end) keep.push({ start: valueStart, end: token.end });
+    }
   }
 
   return keep
@@ -462,7 +470,11 @@ export function setTypeFilterInQuery(
   const keep: string[] = [];
 
   for (const token of tokens) {
-    if (token.kind === 'operator' && (token.value === 'type' || token.value === 'in')) {
+    if (token.kind === 'operator' && (token.value === 'type' || token.value === 'in' || token.value === 'tags')) {
+      if (token.value === 'tags') {
+        const valueStart = token.start + token.value.length + 1;
+        if (valueStart < token.end) keep.push(raw.slice(valueStart, token.end));
+      }
       continue;
     }
     // Preserve original casing from the raw slice for free text and other ops.

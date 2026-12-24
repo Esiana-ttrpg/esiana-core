@@ -354,6 +354,8 @@ function WikiPageDocument() {
   const [showGridLines, setShowGridLines] = useState(false);
   const [pageTags, setPageTags] = useState<WikiTagInput[]>([]);
   const [savedPageTags, setSavedPageTags] = useState<WikiTagInput[]>([]);
+  const savedPageTagsRef = useRef(savedPageTags);
+  savedPageTagsRef.current = savedPageTags;
   const [allCampaignTags, setAllCampaignTags] = useState<WikiTag[]>([]);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isThreadCreateOpen, setIsThreadCreateOpen] = useState(false);
@@ -1228,6 +1230,7 @@ function WikiPageDocument() {
         const loadedTags = tagsFromPayload(result.tags);
         setPageTags(loadedTags);
         setSavedPageTags(loadedTags);
+        savedPageTagsRef.current = loadedTags;
         setIsDirty(false);
         setPageFetchState('ready');
         if (shouldCreateDraft) {
@@ -1273,6 +1276,7 @@ function WikiPageDocument() {
             const loadedTags = tagsFromPayload(created.tags);
             setPageTags(loadedTags);
             setSavedPageTags(loadedTags);
+            savedPageTagsRef.current = loadedTags;
             setIsDirty(false);
             setPageFetchState('ready');
             setIsEditingPage(true);
@@ -1307,9 +1311,40 @@ function WikiPageDocument() {
 
   useEffect(() => {
     if (!isDMUser || !campaignHandle) return;
-    const loadTags = () => void fetchCampaignTags(campaignHandle)
-      .then(setAllCampaignTags)
-      .catch(() => setAllCampaignTags([]));
+    const loadTags = () => {
+      void Promise.all([
+        fetchCampaignTags(campaignHandle),
+        pageId ? fetchWikiPageLayout(campaignHandle, pageId) : Promise.resolve(null),
+      ]).then(([catalog, canonicalPage]) => {
+        setAllCampaignTags(catalog);
+        if (!canonicalPage) return;
+        const canonical = tagsFromPayload(canonicalPage.tags);
+        const previousSaved = savedPageTagsRef.current;
+        setPageTags((draft) => {
+          const sameTag = (a: WikiTagInput, b: WikiTagInput) =>
+            a.id && b.id ? a.id === b.id : (a.name ?? a.label ?? '').toLocaleLowerCase() === (b.name ?? b.label ?? '').toLocaleLowerCase();
+          const next: WikiTagInput[] = [];
+          for (const tag of canonical) {
+            const prior = previousSaved.find((saved) => sameTag(saved, tag));
+            if (!prior) {
+              next.push(tag);
+              continue;
+            }
+            const current = draft.find((item) => sameTag(item, prior));
+            if (current) next.push(wikiTagsInputsEqual([current], [prior]) ? tag : current);
+          }
+          for (const item of draft) {
+            if (!previousSaved.some((saved) => sameTag(saved, item)) && !next.some((saved) => sameTag(saved, item))) next.push(item);
+          }
+          return next;
+        });
+        setSavedPageTags(canonical);
+        savedPageTagsRef.current = canonical;
+        setPageData((prev) => prev ? { ...prev, tags: canonicalPage.tags ?? [] } : prev);
+      }).catch(() => {
+        // Keep the editor's current draft and catalog when a background refresh fails.
+      });
+    };
     loadTags();
     const unsubscribe = subscribeCampaignTagsChanged(campaignHandle, loadTags);
     window.addEventListener('focus', loadTags);
@@ -1319,7 +1354,7 @@ function WikiPageDocument() {
       window.removeEventListener('focus', loadTags);
       window.clearInterval(refreshInterval);
     };
-  }, [isDMUser, campaignHandle]);
+  }, [isDMUser, campaignHandle, pageId]);
 
   async function handleSaveTags() {
     if (!campaignHandle || !pageId) return;
@@ -1331,6 +1366,7 @@ function WikiPageDocument() {
       const nextTags = tagsFromPayload(updated.tags);
       setPageTags(nextTags);
       setSavedPageTags(nextTags);
+      savedPageTagsRef.current = nextTags;
       setPageData((prev) =>
         prev ? { ...prev, tags: updated.tags ?? [] } : prev,
       );

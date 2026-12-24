@@ -8,6 +8,7 @@ import {
   setTypeFilterInQuery,
   stripFilterFromQuery,
 } from './globalSearchQuery.js';
+import { listInScopeSuggestions } from './globalSearchTypes.js';
 
 describe('parseGlobalSearchQuery', () => {
   it('parses plain text', () => {
@@ -192,6 +193,17 @@ describe('parseGlobalSearchQuery', () => {
 
     const fromTab = setTypeFilterInQuery('Besaid', 'character');
     assert.equal(fromTab, 'Besaid type:character');
+  });
+
+  it('preserves attached tags search text when removing or replacing the tag type filter', () => {
+    assert.equal(setTypeFilterInQuery('tags:history', null), 'history');
+    assert.equal(setTypeFilterInQuery('tags:history', 'location'), 'history type:location');
+    assert.equal(stripFilterFromQuery('tags:history', { kind: 'type', value: 'tag', label: 'Tag' }), 'history');
+    assert.equal(stripFilterFromQuery('tags:"ancient history"', { kind: 'type', value: 'tag', label: 'Tag' }), '"ancient history"');
+  });
+
+  it('provides a canonical type list for the tags scope suggestion', () => {
+    assert.deepEqual(listInScopeSuggestions().find((item) => item.scope === 'tags')?.types, ['tag']);
   });
 
   it('preserves exclusions when rewriting type filter', () => {

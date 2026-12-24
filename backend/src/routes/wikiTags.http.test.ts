@@ -67,7 +67,7 @@ test('campaign tag routes preserve identity, enforce scope, and respect visible 
 
     const createTag = async (campaignHandle: string, label: string) => {
       const response = await fetch(`${base}/${campaignHandle}/wiki/tags`, { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ label }) });
-      assert.equal(response.status, 201, await response.text());
+      assert.equal(response.status, 201, await response.clone().text());
       return (await response.json() as { tag: { id: string; name: string } }).tag;
     };
     const history = await createTag(handle, 'History');
@@ -86,7 +86,7 @@ test('campaign tag routes preserve identity, enforce scope, and respect visible 
     assert.equal(duplicateRename.status, 409);
 
     const rename = await fetch(`${base}/${handle}/wiki/tags/${history.id}`, { method: 'PATCH', headers: ownerHeaders, body: JSON.stringify({ name: 'historical', label: 'Historical' }) });
-    assert.equal(rename.status, 200, await rename.text());
+    assert.equal(rename.status, 200, await rename.clone().text());
     const renamed = (await rename.json() as { tag: { id: string; name: string; icon: string | null } }).tag;
     assert.equal(renamed.id, history.id);
     assert.equal(renamed.name, 'historical');
@@ -134,6 +134,15 @@ test('campaign tag routes preserve identity, enforce scope, and respect visible 
     const searchTags = await fetch(`${base}/${handle}/search?q=${encodeURIComponent('tags: historical')}`, { headers: ownerHeaders });
     const tagSearch = await searchTags.json() as { results: Array<{ type: { key: string }; entityId: string }> };
     assert.ok(tagSearch.results.some((result) => result.type.key === 'tag' && result.entityId === history.id));
+    const excludedTagSearch = await fetch(`${base}/${handle}/search?q=${encodeURIComponent('tags:hist -historical')}`, { headers: ownerHeaders });
+    const excludedTagResults = await excludedTagSearch.json() as { results: Array<{ type: { key: string } }> };
+    assert.equal(excludedTagResults.results.some((result) => result.type.key === 'tag'), false);
+    const attributedTagSearch = await fetch(`${base}/${handle}/search?q=${encodeURIComponent('tags:hist from:no-such-member')}`, { headers: ownerHeaders });
+    const attributedTagResults = await attributedTagSearch.json() as { results: Array<{ type: { key: string } }> };
+    assert.equal(attributedTagResults.results.some((result) => result.type.key === 'tag'), false);
+    const datedTagSearch = await fetch(`${base}/${handle}/search?q=${encodeURIComponent('tags:hist after:2026-01-01')}`, { headers: ownerHeaders });
+    const datedTagResults = await datedTagSearch.json() as { results: Array<{ type: { key: string } }> };
+    assert.equal(datedTagResults.results.some((result) => result.type.key === 'tag'), false);
     const searchAssociated = await fetch(`${base}/${handle}/search?q=${encodeURIComponent('tag: historical')}`, { headers: playerHeaders });
     const associated = await searchAssociated.json() as { results: Array<{ entityId: string }> };
     assert.ok(associated.results.some((result) => result.entityId === visibleId));
@@ -144,7 +153,7 @@ test('campaign tag routes preserve identity, enforce scope, and respect visible 
     const sessionResponse = await fetch(`${base}/${handle}/wiki-pages/upload`, {
       method: 'POST', headers: { cookie: playerHeaders.cookie }, body: form,
     });
-    assert.equal(sessionResponse.status, 201, await sessionResponse.text());
+    assert.equal(sessionResponse.status, 201, await sessionResponse.clone().text());
     const session = await sessionResponse.json() as { page: { id: string } };
     const sessionTags = await prisma.wikiPage.findUniqueOrThrow({ where: { id: session.page.id }, select: { tags: { select: { name: true } } } });
     assert.deepEqual(sessionTags.tags.map((tag) => tag.name).sort(), ['foreshadowing', 'unresolved']);
