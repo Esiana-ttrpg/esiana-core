@@ -1,6 +1,7 @@
 import { listDashboardAnnouncements, saveDashboardAnnouncement, deleteDashboardAnnouncement, getDashboardCampaignStatistics } from '../controllers/dashboardFeaturesController.js';
 import { setChronologyPage } from '../controllers/chronologyPagesController.js';
 import { Router } from 'express';
+import { characterSheetImportJsonBody } from '../middleware/jsonBody.js';
 import { campaignAudioRouter } from './audioSettings.js';
 import { sessionRecordingsRouter } from './sessionRecordings.js';
 import { audioUploadsRouter } from './audioUploads.js';
@@ -1362,6 +1363,14 @@ campaignScopedRouter.post(
   characterSheetPdfUpload.single('document'),
   enforceSystemUploadLimit,
   previewCharacterSheetImport,
+);
+
+campaignScopedRouter.post(
+  '/wiki/import-character-sheet-confirm',
+  requirePageCreate,
+  rateLimitPolicy('expensive'),
+  characterSheetImportJsonBody,
+  createWikiPage,
 );
 
 campaignScopedRouter.post(

@@ -75,6 +75,16 @@ export function deleteAssetFilesFromUrls(urls: (string | null | undefined)[]): v
   }
 }
 
+/** Await removal of storage objects written before their surrounding DB transaction failed. */
+export async function deleteAssetStoragePointers(urls: (string | null | undefined)[]): Promise<void> {
+  for (const pointer of new Set(urls.filter((url): url is string => Boolean(url)))) {
+    const resolved = resolveDriverForPointer(pointer);
+    if (!resolved) continue;
+    try { await resolved.driver.delete(resolved.key); }
+    catch (error) { console.warn('[assetFiles] Failed to clean up uncommitted asset storage', { pointer, error }); }
+  }
+}
+
 async function deleteAssetFileFromPointer(pointer: string): Promise<void> {
   const resolved = resolveDriverForPointer(pointer);
   if (!resolved) {

@@ -1,83 +1,65 @@
-import { PDFDocument } from 'pdf-lib';
-import type { CharacterSheetTemplateDefinition, CharacterTransfer, CharacterTransferField } from '../../../../shared/characterTransfer.js';
-import { dnd5eImportAdapter } from './dnd5eAdapter.js';
-import { esianaDnd5eTemplate } from '../characterSheetExport/templates.js';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import type { CharacterSheetPdfPreview } from './pdfReaderCore.js';
+import { CharacterSheetPdfError } from './pdfReaderCore.js';
 
-export interface ExtractedPdfField extends CharacterTransferField {
-  sourceFieldId: string;
-  group: 'identity' | 'narrative' | 'mechanics' | 'unmapped';
+export { CharacterSheetPdfError };
+export type { CharacterSheetPdfPreview, ExtractedPdfField } from './pdfReaderCore.js';
+export { getImportTemplateDefinition } from './pdfReaderCore.js';
+
+const MAX_PDF_BYTES = 32 * 1024 * 1024;
+const MAX_CONCURRENT_PARSERS = 2;
+const PARSER_TIMEOUT_MS = 12_000;
+const PARSER_HEAP_MB = 384;
+let activeParsers = 0;
+
+export class CharacterSheetPdfResourceError extends CharacterSheetPdfError {
+  constructor(message: string) { super(message, 'LIMIT_EXCEEDED'); this.name = 'CharacterSheetPdfResourceError'; }
 }
-
-export interface CharacterSheetPdfPreview {
-  transfer: CharacterTransfer;
-  detectedSystem: string | null;
-  detectedTemplate: string | null;
-  extractedFields: ExtractedPdfField[];
-  unmappedFields: ExtractedPdfField[];
-  warnings: string[];
-  pageCount: number;
-  fillable: boolean;
+export class CharacterSheetPdfBusyError extends CharacterSheetPdfError {
+  constructor(message: string) { super(message, 'BUSY'); this.name = 'CharacterSheetPdfBusyError'; }
 }
+interface WorkerResult { ok: boolean; preview?: CharacterSheetPdfPreview; message?: string; code?: string }
 
-export class CharacterSheetPdfError extends Error {
-  constructor(message: string, readonly code: 'INVALID_PDF' | 'ENCRYPTED_PDF' | 'LIMIT_EXCEEDED') {
-    super(message);
-    this.name = 'CharacterSheetPdfError';
-  }
-}
-
-function readFieldValue(field: any): string {
-  try {
-    if (typeof field.getText === 'function') return String(field.getText() ?? '').trim();
-    if (typeof field.isChecked === 'function') return field.isChecked() ? 'Yes' : '';
-    if (typeof field.getSelected === 'function') {
-      const selected = field.getSelected();
-      return (Array.isArray(selected) ? selected : [selected]).filter(Boolean).join(', ');
-    }
-  } catch { /* Malformed individual fields are reported by the caller. */ }
-  return '';
-}
-
+/** Run both pdf-lib and PDF.js parsing in a killable, memory-capped worker process. */
 export async function readCharacterSheetPdf(bytes: Uint8Array, filename = 'character-sheet.pdf'): Promise<CharacterSheetPdfPreview> {
-  if (bytes.byteLength < 8) throw new CharacterSheetPdfError('The uploaded file is not a PDF document.', 'INVALID_PDF');
-  if (bytes.byteLength > 32 * 1024 * 1024) throw new CharacterSheetPdfError('PDFs larger than 32 MB are not supported.', 'LIMIT_EXCEEDED');
-  if (Buffer.from(bytes.subarray(0, 5)).toString('ascii') !== '%PDF-') throw new CharacterSheetPdfError('The uploaded file is not a PDF document.', 'INVALID_PDF');
-  const rawPdf = Buffer.from(bytes).toString('latin1');
-  const lastTrailer = rawPdf.lastIndexOf('trailer');
-  if (lastTrailer >= 0 && /\/Encrypt\s+(?:\d+\s+\d+\s+R|<<)/.test(rawPdf.slice(lastTrailer))) {
-    throw new CharacterSheetPdfError('Password protected PDFs are not supported.', 'ENCRYPTED_PDF');
-  }
-  let pdf: PDFDocument;
-  try {
-    pdf = await PDFDocument.load(bytes, { updateMetadata: false });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '';
-    if (/encrypt|password/i.test(message)) throw new CharacterSheetPdfError('Password protected PDFs are not supported.', 'ENCRYPTED_PDF');
-    throw new CharacterSheetPdfError('The PDF is malformed or unsupported.', 'INVALID_PDF');
-  }
-  if (pdf.getPageCount() > 50) throw new CharacterSheetPdfError('PDFs over 50 pages are not supported for character import.', 'LIMIT_EXCEEDED');
-  let fields: any[] = [];
-  try { fields = pdf.getForm().getFields(); } catch { /* Flattened documents can lack AcroForm. */ }
-  const warnings: string[] = [];
-  if (!fields.length) warnings.push('No fillable PDF fields were found. Flattened text extraction is not available yet; enter character information manually or use a fillable sheet.');
-  const values: Array<{ id: string; value: string }> = [];
-  for (const field of fields) {
-    const sourceFieldId = field.getName();
-    const value = readFieldValue(field);
-    values.push({ id: sourceFieldId, value });
-  }
-  const mapped = dnd5eImportAdapter.mapFields(values);
-  warnings.push(...mapped.warnings);
-  if (filename && /dnd|5e|pathfinder/i.test(filename) && !mapped.detectedTemplateId) warnings.push('The file name suggests a character sheet, but no supported fillable field template was identified.');
-  return {
-    transfer: mapped.transfer, detectedSystem: mapped.detectedSystemId, detectedTemplate: mapped.detectedTemplateId,
-    extractedFields: mapped.extractedFields, unmappedFields: mapped.extractedFields.filter((field) => field.group === 'unmapped'),
-    warnings, pageCount: pdf.getPageCount(), fillable: fields.length > 0,
-  };
+  if (bytes.byteLength > MAX_PDF_BYTES) throw new CharacterSheetPdfResourceError('PDFs larger than 32 MB are not supported.');
+  if (activeParsers >= MAX_CONCURRENT_PARSERS) throw new CharacterSheetPdfBusyError('PDF preview capacity is currently full. Try again shortly.');
+  activeParsers += 1;
+  try { return await runPdfWorker(bytes, filename); }
+  finally { activeParsers -= 1; }
 }
 
-export function getImportTemplateDefinition(templateId: string): CharacterSheetTemplateDefinition | null {
-  if (templateId === esianaDnd5eTemplate.id) return esianaDnd5eTemplate;
-  if (templateId === 'dnd5e-fillable-unknown') return { id: 'dnd5e-fillable-unknown', systemId: 'dnd5e', version: 'user-provided', title: 'Other fillable D&D 5e sheet', fieldIds: {} };
-  return null;
+function runPdfWorker(bytes: Uint8Array, filename: string): Promise<CharacterSheetPdfPreview> {
+  return new Promise((resolve, reject) => {
+    const sourceMode = import.meta.url.endsWith('.ts');
+    const workerPath = fileURLToPath(new URL(sourceMode ? './pdfReaderWorker.ts' : './pdfReaderWorker.js', import.meta.url));
+    const args = [`--max-old-space-size=${PARSER_HEAP_MB}`, ...(sourceMode ? ['--import', 'tsx'] : []), workerPath, filename.slice(0, 160)];
+    let output = '';
+    let timedOut = false;
+    let outputExceeded = false;
+    const child = spawn(process.execPath, args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, PARSER_TIMEOUT_MS);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      output += chunk;
+      if (output.length > 16 * 1024 * 1024) { outputExceeded = true; child.kill('SIGKILL'); }
+    });
+    child.once('error', (error) => { clearTimeout(timeout); reject(error); });
+    child.once('close', () => {
+      clearTimeout(timeout);
+      if (timedOut) { reject(new CharacterSheetPdfResourceError('PDF processing exceeded the 12 second limit.')); return; }
+      if (outputExceeded) { reject(new CharacterSheetPdfResourceError('PDF extraction produced too much preview data.')); return; }
+      try {
+        const result = JSON.parse(output) as WorkerResult;
+        if (result.ok && result.preview) { resolve(result.preview); return; }
+        if (result.code === 'INVALID_PDF' || result.code === 'ENCRYPTED_PDF' || result.code === 'LIMIT_EXCEEDED') {
+          reject(new CharacterSheetPdfError(result.message ?? 'The PDF could not be read safely.', result.code));
+          return;
+        }
+        reject(new Error(result.message ?? 'The PDF could not be read safely.'));
+      } catch (error) { reject(error instanceof Error ? error : new Error('The PDF worker returned invalid output.')); }
+    });
+    child.stdin.end(bytes);
+  });
 }

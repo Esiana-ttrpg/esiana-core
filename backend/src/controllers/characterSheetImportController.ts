@@ -9,7 +9,8 @@ export async function previewCharacterSheetImport(req: CampaignScopedRequest, re
     res.json(preview);
   } catch (error) {
     if (error instanceof CharacterSheetPdfError) {
-      res.status(error.code === 'LIMIT_EXCEEDED' ? 413 : 400).json({ error: error.message, code: error.code });
+      const status = error.code === 'LIMIT_EXCEEDED' ? 413 : error.code === 'BUSY' ? 503 : 400;
+      res.status(status).json({ error: error.message, code: error.code });
       return;
     }
     res.status(400).json({ error: 'The PDF could not be read safely.' });

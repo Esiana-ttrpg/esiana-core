@@ -80,6 +80,8 @@ export function CreatePageModal({
   const [importedTags, setImportedTags] = useState<WikiTagInput[]>([]);
   const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const [sheetImport, setSheetImport] = useState<CharacterSheetImportSelection | null>(null);
+  const [sheetImportArtwork, setSheetImportArtwork] = useState<string | undefined>();
+  const [sheetImportIdempotencyKey, setSheetImportIdempotencyKey] = useState<string | null>(null);
 
   const collapsibleFields = useMemo(
     () => getCollapsibleFields(categoryTitle, form.characterRole),
@@ -96,6 +98,8 @@ export function CreatePageModal({
     setImportedTags([]);
     setImportWarnings([]);
     setSheetImport(null);
+    setSheetImportArtwork(undefined);
+    setSheetImportIdempotencyKey(null);
   }, [open, categoryTitle, initialTitle, initialMetadata]);
 
   useEffect(() => {
@@ -178,6 +182,8 @@ export function CreatePageModal({
 
   function handleApplyCharacterSheet(selection: CharacterSheetImportSelection) {
     setSheetImport(selection);
+    setSheetImportArtwork(selection.artworkDataUrl);
+    setSheetImportIdempotencyKey(crypto.randomUUID());
     setImportWarnings(selection.warnings);
     const transfer = selection.transfer;
     const narrative = selection.includeNarrative ? [
@@ -228,6 +234,8 @@ export function CreatePageModal({
           includeIdentity: sheetImport.includeIdentity,
           includeNarrative: sheetImport.includeNarrative,
           includeMechanics: sheetImport.includeMechanics,
+          idempotencyKey: sheetImportIdempotencyKey ?? crypto.randomUUID(),
+          artworkDataUrl: sheetImportArtwork,
         })
         : await createWikiPage(campaignHandle, {
           title: finalTitle, parentId, metadata, templateType: 'DEFAULT', visibility: form.visibility,

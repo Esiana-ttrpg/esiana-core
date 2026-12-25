@@ -1,5 +1,4 @@
 import { apiFetch } from '@/lib/api';
-import { createCustomCharacterField, createWikiPage, deleteWikiPage } from '@/lib/wiki';
 import { buildCreateBlocks, buildCreateMetadata, type CreateEntityFormState } from '@/lib/createEntityConfig';
 import type { CharacterTransfer, CharacterTransferField } from '@shared/characterTransfer';
 import type { WikiTreeNode } from '@/types/wiki';
@@ -31,6 +30,8 @@ export interface CreateCharacterFromSheetInput {
   includeIdentity: boolean;
   includeNarrative: boolean;
   includeMechanics: boolean;
+  idempotencyKey: string;
+  artworkDataUrl?: string;
 }
 
 export async function createCharacterFromSheet(input: CreateCharacterFromSheetInput): Promise<WikiTreeNode> {
@@ -45,25 +46,15 @@ export async function createCharacterFromSheet(input: CreateCharacterFromSheetIn
       ...(transfer.identity.background ? { background: transfer.identity.background } : {}),
     } : {}),
   };
-  const page = await createWikiPage(campaignHandle, {
-    title: form.name.trim(), parentId, metadata,
-    blocks: buildCreateBlocks('Characters', narrative),
-    visibility: form.visibility,
+  const response = await apiFetch<{ page: WikiTreeNode }>(`/campaigns/${campaignHandle}/wiki/import-character-sheet-confirm`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': input.idempotencyKey },
+    body: JSON.stringify({
+      title: form.name.trim(), parentId, metadata,
+      blocks: buildCreateBlocks('Characters', narrative), visibility: form.visibility,
+      characterSheetImport: { mechanics: input.includeMechanics ? (transfer.mechanics ?? []) : [] },
+      ...(input.artworkDataUrl ? { artworkDataUrl: input.artworkDataUrl } : {}),
+    }),
   });
-  try {
-    if (input.includeMechanics) {
-      for (const field of transfer.mechanics ?? []) {
-        if (!field.value.trim()) continue;
-        await createCustomCharacterField(campaignHandle, page.id, { label: field.label.slice(0, 100), type: 'STRING', value: field.value.slice(0, 10_000) });
-      }
-    }
-    return page;
-  } catch (error) {
-    try { await deleteWikiPage(campaignHandle, page.id, { mode: 'recursive', confirm: true }); }
-    catch (cleanupError) {
-      const cleanupMessage = cleanupError instanceof Error ? cleanupError.message : 'cleanup failed';
-      throw new Error(`Character import failed and cleanup of the new character also failed (${cleanupMessage}).`);
-    }
-    throw error;
-  }
+  return response.page;
 }

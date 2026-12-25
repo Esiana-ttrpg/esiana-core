@@ -50,6 +50,32 @@ test('reads a user supplied conventional D&D 5e fillable form by named fields', 
   assert.deepEqual(preview.unmappedFields.map((field) => field.label), ['UnknownCampaignField']);
 });
 
+test('maps a generated fixture matching the supplied three-page D&D 5e fillable layout', async () => {
+  const pdf = await PDFDocument.create();
+  const pages = [pdf.addPage([612, 792]), pdf.addPage([612, 792]), pdf.addPage([612, 792])];
+  const form = pdf.getForm();
+  const fields = [
+    ['CharacterName', 'Liora Vale', 0], ['ClassLevel', 'Bard 4', 0], ['Race ', 'Human', 0], ['Background', 'Sage', 0],
+    ['Backstory', 'She collected songs from old libraries.', 0], ['Age', '28', 0], ['Height', '5 ft 7 in', 0], ['Eyes', 'Green', 0],
+    ['Features and Traits', 'College of Lore', 0], ['Spells 1014', 'Dissonant Whispers', 2],
+  ] as const;
+  for (const [name, value, pageIndex] of fields) {
+    const field = form.createTextField(name);
+    field.setText(value);
+    field.addToPage(pages[pageIndex]!, { x: 30, y: 700 - form.getFields().length * 10, width: 200, height: 12 });
+  }
+  const preview = await readCharacterSheetPdf(await pdf.save(), 'generated-common-layout.pdf');
+  assert.equal(preview.pageCount, 3);
+  assert.equal(preview.detectedTemplate, 'dnd5e-2014-three-page-fillable');
+  assert.equal(preview.transfer.identity.name, 'Liora Vale');
+  assert.equal(preview.transfer.identity.profession, 'Bard 4');
+  assert.equal(preview.transfer.identity.ancestry, 'Human');
+  assert.equal(preview.transfer.identity.background, 'Sage');
+  assert.equal(preview.transfer.narrative.backstory, 'She collected songs from old libraries.');
+  assert.match(preview.transfer.narrative.appearance ?? '', /Age: 28/);
+  assert.deepEqual(preview.transfer.mechanics?.map((field) => field.label), ['Features and Traits', 'Spells 1014']);
+});
+
 test('partially populated and unknown fillable fields are preserved without inventing values', async () => {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage([612, 792]);
@@ -60,6 +86,24 @@ test('partially populated and unknown fillable fields are preserved without inve
   assert.equal(preview.transfer.identity.profession, undefined);
   assert.equal(preview.transfer.mechanics?.length, 0);
   assert.equal(preview.detectedTemplate, 'dnd5e-fillable-unknown');
+});
+
+test('extracts conservative identity and narrative values from flattened digital PDF text', async () => {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([612, 792]);
+  page.drawText('Character Name: Liora Vale', { x: 40, y: 740 });
+  page.drawText('Class & Level: Bard 3', { x: 40, y: 710 });
+  page.drawText('Ancestry: Human', { x: 40, y: 680 });
+  page.drawText('Backstory: Learned songs from her grandmother.', { x: 40, y: 650 });
+  page.drawText('A nearby unlabeled phrase should not be guessed.', { x: 40, y: 620 });
+  const preview = await readCharacterSheetPdf(await pdf.save(), 'flattened.pdf');
+  assert.equal(preview.fillable, false);
+  assert.equal(preview.transfer.identity.name, 'Liora Vale');
+  assert.equal(preview.transfer.identity.profession, 'Bard 3');
+  assert.equal(preview.transfer.identity.ancestry, 'Human');
+  assert.equal(preview.transfer.narrative.backstory, 'Learned songs from her grandmother.');
+  assert.equal(preview.extractedFields.length, 4);
+  assert.ok(preview.warnings.some((warning) => warning.includes('Review every extracted value')));
 });
 
 test('rejects malformed, oversized, and non-PDF documents before extraction', async () => {
@@ -77,5 +121,5 @@ test('non-fillable documents produce a clear limitation warning and no writes', 
   assert.equal(preview.fillable, false);
   assert.equal(preview.pageCount, before);
   assert.equal(preview.extractedFields.length, 0);
-  assert.ok(preview.warnings.some((warning) => warning.includes('Flattened text extraction')));
+  assert.ok(preview.warnings.some((warning) => warning.includes('No fillable fields')));
 });
