@@ -27812,6 +27812,150 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/RateLimited"
+  /api/campaigns/{campaignHandle}/wiki/{pageId}/character-sheet/export:
+    get:
+      tags:
+        - Wiki
+      summary: Export a character sheet PDF
+      operationId: exportCharacterSheet
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/campaignHandle"
+        - name: pageId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Generated editable character sheet PDF
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-esiana-authorization:
+        boundary: campaign
+        requires:
+          - Authenticated campaign member
+          - Page read visibility
+  /api/campaigns/{campaignHandle}/wiki/import-character-sheet-preview:
+    post:
+      tags:
+        - Wiki
+      summary: Preview a character sheet PDF import
+      operationId: previewCharacterSheetImport
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/campaignHandle"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - document
+              properties:
+                document:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          description: Extracted character data for review; no character is created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          description: Uploaded PDF exceeds the configured upload limit
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-esiana-authorization:
+        boundary: campaign
+        requires:
+          - Authenticated campaign member with page creation permission
+  /api/campaigns/{campaignHandle}/wiki/import-character-sheet-confirm:
+    post:
+      tags:
+        - Wiki
+      summary: Confirm a reviewed character sheet import
+      operationId: confirmCharacterSheetImport
+      security:
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/campaignHandle"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Reviewed character properties and optional supplementary values
+              additionalProperties: true
+      responses:
+        "201":
+          description: Character created from reviewed import data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "200":
+          description: Previously completed import returned for an idempotent retry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Idempotency key was reused with different reviewed content
+        "410":
+          description: Previously created character no longer exists
+        "503":
+          description: Character transaction committed but derived wiki synchronization is incomplete; retry with the same Idempotency-Key
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      x-esiana-authorization:
+        boundary: campaign
+        requires:
+          - Authenticated campaign member with page creation permission
 components:
   securitySchemes:
     opdsBasic:

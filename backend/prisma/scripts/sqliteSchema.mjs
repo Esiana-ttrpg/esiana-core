@@ -8,6 +8,11 @@
 export function normalizeSchemaPrismaForSqlite(schema) {
   return schema
     .replaceAll('provider = "postgresql"', 'provider = "sqlite"')
+    // Prisma's PostgreSQL JSON defaults are emitted as raw objects (for
+    // example JSONB DEFAULT {}) by the SQLite schema engine. SQLite requires
+    // a scalar SQL default, so preserve the JSON value as its quoted text
+    // representation while retaining the Json field type in Prisma.
+    .replace(/(\bJson\??\s+[^\n]*?)@default\("(\{\}|\[\])"\)/g, (_match, field, json) => `${field}@default(dbgenerated("'${json}'"))`)
     .replaceAll('Unsupported("tsvector")?', 'String?')
     .replaceAll(', type: Gin', '');
 }

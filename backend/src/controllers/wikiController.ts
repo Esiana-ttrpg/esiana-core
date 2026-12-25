@@ -11,6 +11,9 @@ import type { Response } from 'express';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { CharacterSheetImportConfirmationError, characterSheetImportRequestHash, parseSelectedImportMechanics, persistCharacterSheetImportRows, stripGeneratedTopLevelBlockIds, validateCharacterSheetImportIdempotencyKey } from '../lib/characterSheetImport/confirmation.js';
+import { ingestImageBuffer } from '../lib/assetIngest.js';
+import { deleteAssetStoragePointers } from '../lib/assetFiles.js';
 import mammoth from 'mammoth';
 import { prisma } from '../lib/prisma.js';
 import { slugifyTagName } from '../lib/tagUtils.js';
@@ -31,7 +34,7 @@ import { filterAdventureAudiencePages, filterAdventurePreviewPages, resolveAdven
 import { isHubPageVisible } from '../lib/hubVisibility.js';
 import { normalizeSidebarConfig, isSidebarConfigBlank } from '../lib/sidebarConfig.js';
 import { toInputJsonValue } from '../lib/inputJsonValue.js';
-import type { Prisma } from '../lib/prismaClient.js';
+import { Prisma } from '../lib/prismaClient.js';
 import { enrichSidebarConfigWithIconUrls } from '../lib/sidebarIconEnrich.js';
 import { PLAYER_SESSION_NOTES_TITLE } from '../lib/seedWiki.js';
 import {
@@ -185,6 +188,7 @@ import {
   resolveEffectivePageNarrativeStatus,
 } from '../lib/pageNarrativeStatusService.js';
 import { buildNarrativeViewerContextFromCampaign } from '../lib/narrativeProjectionContext.js';
+import { getMaxUploadSizeBytes } from '../lib/systemSettings.js';
 import {
   ContentPresenceEntityType,
   ContentRevelationStates,
@@ -408,6 +412,55 @@ const wikiPageSelect = {
   createdAt: true,
   updatedAt: true,
 } as const;
+
+const trustedCharacterSheetConfirmationRequests = new WeakSet<object>();
+const characterSheetImportSyncLocks = new Map<string, Promise<void>>();
+
+async function synchronizeCharacterSheetImportPage(input: {
+  campaignId: string;
+  pageId: string;
+  blocks: unknown;
+  userId?: string;
+  emitEvents: boolean;
+}): Promise<void> {
+  const key = `${input.campaignId}:${input.pageId}`;
+  const previous = characterSheetImportSyncLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  characterSheetImportSyncLocks.set(key, current);
+  await previous;
+  try {
+    await ensurePageNarrativeStatusOnCreate({ campaignId: input.campaignId, wikiPageId: input.pageId });
+    await syncWikiLinksForSourcePage(prisma, {
+      campaignId: input.campaignId,
+      sourcePageId: input.pageId,
+      blocks: Array.isArray(input.blocks) ? input.blocks : [],
+      actorUserId: input.userId,
+      emitEvents: input.emitEvents,
+      suppressSocialNotifications: true,
+      isInitialCreate: input.emitEvents,
+    });
+  } finally {
+    release();
+    if (characterSheetImportSyncLocks.get(key) === current) characterSheetImportSyncLocks.delete(key);
+  }
+}
+
+async function sendCharacterSheetImportReplay(
+  res: Response,
+  page: { id: string; blocks?: unknown; [key: string]: unknown },
+  ctx: CampaignScopedRequest['campaign'] & {},
+  userId?: string,
+): Promise<void> {
+  try {
+    await synchronizeCharacterSheetImportPage({ campaignId: ctx.campaignId, pageId: page.id, blocks: page.blocks, userId, emitEvents: false });
+    const blocks = await redactBlocksForPresence(ctx.campaignId, [{ id: page.id, blocks: page.blocks }], canManageNotebooks(ctx.actor));
+    res.status(200).json({ page: { ...page, blocks: blocks.get(page.id) ?? [] } });
+  } catch (error) {
+    console.error('[character-sheet-import] replay synchronization incomplete', { campaignId: ctx.campaignId, pageId: page.id, error });
+    res.status(503).json({ error: 'Character data was committed, but its wiki synchronization is incomplete. Retry confirmation with the same Idempotency-Key.' });
+  }
+}
 
 function canManageNotebooks(actor: CampaignActor): boolean {
   return canManageNotebooksFromActor(actor);
@@ -1002,11 +1055,31 @@ export async function previewCreatePageMarkdownImport(
   }
 }
 
+export async function confirmCharacterSheetImport(
+  req: CampaignScopedRequest & AuthenticatedRequest,
+  res: Response,
+): Promise<void> {
+  const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+  if (!Object.prototype.hasOwnProperty.call(body, 'characterSheetImport')) {
+    res.status(400).json({ error: 'Character sheet confirmation data is required.' });
+    return;
+  }
+  trustedCharacterSheetConfirmationRequests.add(req);
+  try { await createWikiPage(req, res); }
+  finally { trustedCharacterSheetConfirmationRequests.delete(req); }
+}
+
 export async function createWikiPage(
   req: CampaignScopedRequest & AuthenticatedRequest,
   res: Response,
 ): Promise<void> {
   const ctx = req.campaign!;
+  const trustedImportOperation = trustedCharacterSheetConfirmationRequests.has(req);
+  const hasImportMarker = Boolean(req.body && typeof req.body === 'object' && Object.prototype.hasOwnProperty.call(req.body, 'characterSheetImport'));
+  if (hasImportMarker !== trustedImportOperation) {
+    res.status(400).json({ error: trustedImportOperation ? 'Character sheet confirmation data is required.' : 'Character sheet import mode is only available through the confirmation endpoint.' });
+    return;
+  }
   const { temporal, rest } = extractTemporalFromBody(req.body);
   const {
     id: requestedId,
@@ -1017,6 +1090,8 @@ export async function createWikiPage(
     tags,
     visibility,
     initialThreadLifecycle,
+    characterSheetImport,
+    artworkDataUrl,
   } = rest as {
     id?: string;
     title?: string;
@@ -1026,7 +1101,35 @@ export async function createWikiPage(
     tags?: WikiTagInput[];
     visibility?: string;
     initialThreadLifecycle?: string;
+    characterSheetImport?: unknown;
+    artworkDataUrl?: unknown;
   };
+
+  let selectedImportMechanics: ReturnType<typeof parseSelectedImportMechanics> = [];
+  let importedPortraitBuffer: Buffer | undefined;
+  let importIdempotencyKey: string | undefined;
+  let importRequestHash: string | undefined;
+  if (characterSheetImport !== undefined) {
+    if (!characterSheetImport || typeof characterSheetImport !== 'object' || Array.isArray(characterSheetImport)) {
+      res.status(400).json({ error: 'Character sheet confirmation payload is malformed.' }); return;
+    }
+    try {
+      selectedImportMechanics = parseSelectedImportMechanics((characterSheetImport as Record<string, unknown>).mechanics);
+      importIdempotencyKey = validateCharacterSheetImportIdempotencyKey(req.get('Idempotency-Key'));
+    } catch (error) {
+      if (error instanceof CharacterSheetImportConfirmationError) { res.status(error.status).json({ error: error.message }); return; }
+      throw error;
+    }
+    if (artworkDataUrl !== undefined) {
+      if (typeof artworkDataUrl !== 'string' || artworkDataUrl.length > 5_600_000) { res.status(400).json({ error: 'Selected portrait is too large.' }); return; }
+      const match = artworkDataUrl.match(/^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/]*={0,2})$/);
+      if (!match) { res.status(400).json({ error: 'Selected portrait must be a PNG or JPEG image.' }); return; }
+      importedPortraitBuffer = Buffer.from(match[2]!, 'base64');
+      if (importedPortraitBuffer.length > 4 * 1024 * 1024) { res.status(413).json({ error: 'Selected portrait exceeds the 4 MB portrait limit. Remove it or choose a smaller image.' }); return; }
+    }
+  } else if (artworkDataUrl !== undefined) {
+    res.status(400).json({ error: 'Portrait uploads are only accepted with character sheet confirmation.' }); return;
+  }
 
   let resolvedTemporal;
   try {
@@ -1088,14 +1191,14 @@ export async function createWikiPage(
     }
   }
 
-  let parent: { id: string; title: string } | null = null;
+  let parent: { id: string; title: string; workspace?: string | null; metadata?: unknown } | null = null;
   if (resolvedParentId) {
     parent = await prisma.wikiPage.findFirst({
       where: {
         id: resolvedParentId,
         campaignId: ctx.campaignId,
       },
-      select: { id: true, title: true },
+      select: { id: true, title: true, workspace: true, metadata: true },
     });
 
     if (!parent) {
@@ -1104,12 +1207,49 @@ export async function createWikiPage(
       });
       return;
     }
+    if (characterSheetImport !== undefined) {
+      const parentMetadata = parent.metadata && typeof parent.metadata === 'object' ? parent.metadata as Record<string, unknown> : {};
+      const isCharacterRoot = parent.workspace === 'CHARACTERS' || parentMetadata.systemCategoryKey === 'characters' || parentMetadata.categoryKey === 'characters';
+      if (!isCharacterRoot) { res.status(400).json({ error: 'Character sheet imports must be created in the campaign Characters category.' }); return; }
+    }
+  } else if (characterSheetImport !== undefined) {
+    res.status(400).json({ error: 'Choose the campaign Characters category before confirming this import.' }); return;
+  }
+
+  if (characterSheetImport !== undefined) {
+    const normalizedRequest = {
+      title: title.trim(), parentId: resolvedParentId,
+      metadata: metadata && typeof metadata === 'object' ? metadata : {},
+        blocks: stripGeneratedTopLevelBlockIds(blocks),
+      visibility: visibility ?? null,
+      mechanics: selectedImportMechanics,
+      artwork: importedPortraitBuffer?.toString('base64') ?? null,
+    };
+    importRequestHash = characterSheetImportRequestHash(normalizedRequest);
+    const receipt = await prisma.assetOperationIdempotency.findUnique({ where: {
+      campaignId_userId_operation_key: { campaignId: ctx.campaignId, userId: req.user!.id, operation: 'character_sheet_import.create', key: importIdempotencyKey! },
+    } });
+    if (receipt && receipt.expiresAt > new Date()) {
+      if (receipt.requestHash !== importRequestHash) { res.status(409).json({ error: 'This confirmation key was already used for different character data.' }); return; }
+      const existingPage = await prisma.wikiPage.findFirst({ where: { id: receipt.resourceId, campaignId: ctx.campaignId, deletedAt: null }, select: wikiPageSelect });
+      if (!existingPage) { res.status(410).json({ error: 'The character created by this confirmation no longer exists.' }); return; }
+      if (!canViewWikiPage(existingPage.visibility, ctx)) { res.status(403).json({ error: 'Forbidden: page not visible to your role' }); return; }
+      await sendCharacterSheetImportReplay(res, existingPage as any, ctx, req.user?.id);
+      return;
+    }
+  }
+
+  if (importedPortraitBuffer) {
+    if (!policyCan(ctx.actor, CampaignCapabilities.ASSETS_UPLOAD)) { res.status(403).json({ error: 'You do not have permission to upload character artwork. Remove the selected portrait or ask a campaign manager for upload access.' }); return; }
+    const portraitLimit = Math.min(4 * 1024 * 1024, await getMaxUploadSizeBytes());
+    if (importedPortraitBuffer.length > portraitLimit) { res.status(413).json({ error: `Selected portrait exceeds the configured ${Math.floor(portraitLimit / (1024 * 1024))} MB upload limit. Remove it or choose a smaller image.` }); return; }
   }
 
   const createMetadata =
     metadata && typeof metadata === 'object' && !Array.isArray(metadata)
       ? { ...metadata }
       : {};
+  if (characterSheetImport !== undefined) createMetadata.entityCategory = 'characters';
   let resolvedBlocks: Array<Record<string, unknown>> | null =
     Array.isArray(blocks) && blocks.length > 0 ? blocks : null;
 
@@ -1167,6 +1307,7 @@ export async function createWikiPage(
     intercepted.metadata && typeof intercepted.metadata === 'object' && !Array.isArray(intercepted.metadata)
       ? (intercepted.metadata as Record<string, unknown>)
       : baseMetadata;
+  if (characterSheetImport !== undefined) interceptedMetadata = { ...interceptedMetadata, entityCategory: 'characters' };
 
   let threadCreateInitialLifecycle: NarrativeLifecycleState | null = null;
   let sceneCreateInitialLifecycle: NarrativeLifecycleState | null = null;
@@ -1271,8 +1412,23 @@ export async function createWikiPage(
   }
 
   let page;
+  let duplicateImport = false;
+  let portraitStorageUrls: string[] = [];
   try {
-    page = await prisma.$transaction(async tx => {
+    const creationResult = await prisma.$transaction(async tx => {
+      if (importIdempotencyKey && importRequestHash) {
+        const receipt = await tx.assetOperationIdempotency.findUnique({ where: {
+          campaignId_userId_operation_key: { campaignId: ctx.campaignId, userId: req.user!.id, operation: 'character_sheet_import.create', key: importIdempotencyKey },
+        } });
+        if (receipt && receipt.expiresAt > new Date()) {
+          if (receipt.requestHash !== importRequestHash) throw new CharacterSheetImportConfirmationError('This confirmation key was already used for different character data.', 409);
+          const existingPage = await tx.wikiPage.findFirst({ where: { id: receipt.resourceId, campaignId: ctx.campaignId, deletedAt: null }, select: wikiPageSelect });
+          if (!existingPage) throw new CharacterSheetImportConfirmationError('The character created by this confirmation no longer exists.', 410);
+          if (!canViewWikiPage(existingPage.visibility, ctx)) throw new CharacterSheetImportConfirmationError('Forbidden: page not visible to your role', 403);
+          return { page: existingPage, duplicate: true };
+        }
+        if (receipt) await tx.assetOperationIdempotency.delete({ where: { id: receipt.id } });
+      }
       if (req.body.chronologyEventId || req.body.chronologyEraId || lorePageId) await tx.campaign.update({ where: { id: ctx.campaignId }, data: { updatedAt: new Date() } });
       const createdPage = await tx.wikiPage.create({
         data: {
@@ -1295,34 +1451,74 @@ export async function createWikiPage(
         },
         select: wikiPageSelect,
       });
+      if (importedPortraitBuffer) {
+        const ingested = await ingestImageBuffer({ campaignId: ctx.campaignId, buffer: importedPortraitBuffer, type: AssetTypes.GENERIC, uploadedByUserId: req.user!.id, visibility: interceptedVisibility, db: tx });
+        portraitStorageUrls = [ingested.location.urls.originalUrl, ingested.location.urls.displayUrl, ingested.location.urls.thumbnailUrl].filter((url): url is string => Boolean(url));
+        await tx.wikiPage.update({ where: { id: createdPage.id }, data: { featuredImageId: ingested.asset.id } });
+      }
+      if (importIdempotencyKey && importRequestHash) await persistCharacterSheetImportRows(tx, {
+        campaignId: ctx.campaignId, userId: req.user!.id,
+        idempotencyKey: importIdempotencyKey, requestHash: importRequestHash,
+        page: createdPage, mechanics: selectedImportMechanics,
+      });
       const eraId = typeof req.body.chronologyEraId === 'string' ? req.body.chronologyEraId : null;
       if (eventId) await linkChronologyPage(tx, ctx, 'events', eventId, createdPage.id, true);
       if (eraId) await linkChronologyPage(tx, ctx, 'eras', eraId, createdPage.id, true);
-      return tx.wikiPage.findUniqueOrThrow({ where: { id: createdPage.id }, select: wikiPageSelect });
-    });
+      return { page: await tx.wikiPage.findUniqueOrThrow({ where: { id: createdPage.id }, select: wikiPageSelect }), duplicate: false };
+    }, { timeout: importedPortraitBuffer ? 30_000 : 5_000 });
+    page = creationResult.page;
+    duplicateImport = creationResult.duplicate;
   } catch (error) {
     await cleanupNormalizedInlineImages(createdInlineImageAssetIds);
+    await deleteAssetStoragePointers(portraitStorageUrls);
+    if (error instanceof CharacterSheetImportConfirmationError) { res.status(error.status).json({ error: error.message }); return; }
+    if (error instanceof UploadValidationError) { res.status(400).json({ error: error.message }); return; }
+    if (importIdempotencyKey && importRequestHash && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      const receipt = await prisma.assetOperationIdempotency.findUnique({ where: {
+        campaignId_userId_operation_key: { campaignId: ctx.campaignId, userId: req.user!.id, operation: 'character_sheet_import.create', key: importIdempotencyKey },
+      } });
+      if (receipt && receipt.requestHash !== importRequestHash) {
+        res.status(409).json({ error: 'This confirmation key was already used for different character data.' }); return;
+      }
+      if (receipt?.requestHash === importRequestHash) {
+        const existingPage = await prisma.wikiPage.findFirst({ where: { id: receipt.resourceId, campaignId: ctx.campaignId, deletedAt: null }, select: wikiPageSelect });
+        if (!existingPage) { res.status(410).json({ error: 'The character created by this confirmation no longer exists.' }); return; }
+        if (!canViewWikiPage(existingPage.visibility, ctx)) { res.status(403).json({ error: 'Forbidden: page not visible to your role' }); return; }
+        await sendCharacterSheetImportReplay(res, existingPage as any, ctx, req.user?.id); return;
+      }
+    }
     if (error instanceof EraError || error instanceof ChronologyWorkspaceError) { res.status(error.status).json({ error: error.message }); return; }
     throw error;
   }
 
-  await ensurePageNarrativeStatusOnCreate({
-    campaignId: ctx.campaignId,
-    wikiPageId: page.id,
-  });
+  if (duplicateImport) {
+    await cleanupNormalizedInlineImages(createdInlineImageAssetIds);
+    await sendCharacterSheetImportReplay(res, page, ctx, req.user?.id); return;
+  }
 
-  await syncWikiLinksForSourcePage(prisma, {
-    campaignId: ctx.campaignId,
-    sourcePageId: page.id,
-    blocks: resolvedBlocks ?? [],
-    actorUserId: req.user?.id,
-    emitEvents: true,
-    suppressSocialNotifications: true,
-    narrativeSource: temporalProvenance,
-    narrativeAuthority: temporalAuthority,
-    eventAt: temporalEventAt ?? page.updatedAt,
-    isInitialCreate: true,
-  });
+  if (importIdempotencyKey) {
+    try {
+      await synchronizeCharacterSheetImportPage({ campaignId: ctx.campaignId, pageId: page.id, blocks: resolvedBlocks, userId: req.user?.id, emitEvents: true });
+    } catch (error) {
+      console.error('[character-sheet-import] synchronization incomplete after commit', { campaignId: ctx.campaignId, pageId: page.id, error });
+      res.status(503).json({ error: 'Character data was committed, but its wiki synchronization is incomplete. Retry confirmation with the same Idempotency-Key.' });
+      return;
+    }
+  } else {
+    await ensurePageNarrativeStatusOnCreate({ campaignId: ctx.campaignId, wikiPageId: page.id });
+    await syncWikiLinksForSourcePage(prisma, {
+      campaignId: ctx.campaignId,
+      sourcePageId: page.id,
+      blocks: resolvedBlocks ?? [],
+      actorUserId: req.user?.id,
+      emitEvents: true,
+      suppressSocialNotifications: true,
+      narrativeSource: temporalProvenance,
+      narrativeAuthority: temporalAuthority,
+      eventAt: temporalEventAt ?? page.updatedAt,
+      isInitialCreate: true,
+    });
+  }
 
   if (req.user?.id) {
     logWikiPageActivity({

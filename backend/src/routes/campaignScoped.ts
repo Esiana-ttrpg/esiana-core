@@ -1,6 +1,7 @@
 import { listDashboardAnnouncements, saveDashboardAnnouncement, deleteDashboardAnnouncement, getDashboardCampaignStatistics } from '../controllers/dashboardFeaturesController.js';
 import { setChronologyPage } from '../controllers/chronologyPagesController.js';
 import { Router } from 'express';
+import { characterSheetImportJsonBody } from '../middleware/jsonBody.js';
 import { campaignAudioRouter } from './audioSettings.js';
 import { sessionRecordingsRouter } from './sessionRecordings.js';
 import { audioUploadsRouter } from './audioUploads.js';
@@ -25,6 +26,7 @@ import {
   createNotebookArc,
   createNewSessionTimeline,
   createWikiPage,
+  confirmCharacterSheetImport,
   deleteNotebookArc,
   deleteWikiPage,
   deleteSessionNotePage,
@@ -168,6 +170,8 @@ import {
   listCharacterFields,
   updateCharacterField,
 } from '../controllers/characterFieldsController.js';
+import { exportCharacterSheet } from '../controllers/characterSheetExportController.js';
+import { previewCharacterSheetImport } from '../controllers/characterSheetImportController.js';
 import {
   acceptLedgerSuggestionHandler,
   createLedgerEntryHandler,
@@ -369,7 +373,7 @@ import {
   previewQuestPublish,
   publishQuest,
 } from '../controllers/narrativePublishController.js';
-import { documentUpload, imageUpload, sidebarIconUpload, tagIconUpload, campaignWizardUpload } from '../lib/multer.js';
+import { characterSheetPdfUpload, documentUpload, imageUpload, sidebarIconUpload, tagIconUpload, campaignWizardUpload } from '../lib/multer.js';
 import { enforceSystemUploadLimit, enforceWizardUploadLimits } from '../middleware/uploadLimit.js';
 import { campaignInviteEmailLimiter, campaignUrlImportLimiter, workshopDraftLimiter } from '../middleware/rateLimit.js';
 import { rateLimitPolicy } from '../lib/rateLimit/index.js';
@@ -977,6 +981,7 @@ campaignScopedRouter.get(
 );
 
 campaignScopedRouter.get('/wiki/:pageId', getWikiPage);
+campaignScopedRouter.get('/wiki/:pageId/character-sheet/export', rateLimitPolicy('expensive'), exportCharacterSheet);
 // Entity-neutral contract. Character-prefixed routes below remain compatibility
 // aliases for existing clients and plugins.
 campaignScopedRouter.get('/wiki/:pageId/entity-pages', listCharacterPages);
@@ -1350,6 +1355,23 @@ campaignScopedRouter.post(
   '/wiki/import-markdown-preview',
   requireNonObserverMember,
   previewCreatePageMarkdownImport,
+);
+
+campaignScopedRouter.post(
+  '/wiki/import-character-sheet-preview',
+  requirePageCreate,
+  rateLimitPolicy('expensive'),
+  characterSheetPdfUpload.single('document'),
+  enforceSystemUploadLimit,
+  previewCharacterSheetImport,
+);
+
+campaignScopedRouter.post(
+  '/wiki/import-character-sheet-confirm',
+  requirePageCreate,
+  rateLimitPolicy('expensive'),
+  characterSheetImportJsonBody,
+  confirmCharacterSheetImport,
 );
 
 campaignScopedRouter.post(

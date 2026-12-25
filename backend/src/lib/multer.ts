@@ -162,6 +162,21 @@ export const documentUpload = multer({
   limits: { fileSize: UPLOAD_HARD_CAP_BYTES, files: 1 },
 });
 
+function pdfFileFilter(_req: Request, file: Express.Multer.File, cb: FileFilterCallback): void {
+  const ext = path.extname(file.originalname).toLowerCase();
+  if (ext === '.pdf' && (file.mimetype === 'application/pdf' || file.mimetype === 'application/octet-stream' || file.mimetype === '')) {
+    cb(null, true);
+    return;
+  }
+  cb(new Error('Character sheet import accepts PDF files only'));
+}
+
+export const characterSheetPdfUpload = multer({
+  storage: multer.memoryStorage(),
+  fileFilter: pdfFileFilter,
+  limits: { fileSize: 32 * 1024 * 1024, files: 1 },
+});
+
 /**
  * Multipart handler for campaign creation/import wizard.
  * Accepts optional cover image, markdown ZIP archive, and calendar configuration file.
