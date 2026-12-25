@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFTextField } from 'pdf-lib';
 import { createOriginalDnd5eTemplate, dnd5eReferenceAdapter, esianaDnd5eTemplate, populateCharacterSheet } from '../characterSheetExport/templates.js';
 import { CharacterSheetPdfError, readCharacterSheetPdf } from './pdfReader.js';
+import { readCharacterSheetPdf as readCharacterSheetPdfCore } from './pdfReaderCore.js';
 
 async function conventionalFillableSheet(): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
@@ -101,6 +102,23 @@ test('distinct repeated aliases remain unmapped while equal aliases are deduplic
   assert.equal(preview.transfer.identity.name, 'Mara');
   assert.deepEqual(preview.unmappedFields.map((field) => field.value), ['Different Mara']);
   assert.ok(preview.warnings.some((warning) => warning.includes('conflicting alias')));
+});
+
+test('an unreadable named field becomes a field-specific warning without losing other values', async () => {
+  const bytes = await conventionalFillableSheet();
+  const originalGetText = PDFTextField.prototype.getText;
+  (PDFTextField.prototype as any).getText = function () {
+    if (this.getName() === 'CharacterName') throw new Error('broken appearance stream');
+    return originalGetText.call(this);
+  };
+  try {
+    const preview = await readCharacterSheetPdfCore(bytes, 'partially-unreadable.pdf');
+    assert.equal(preview.transfer.identity.name, '');
+    assert.equal(preview.transfer.identity.profession, 'Ranger 4');
+    assert.ok(preview.warnings.some((warning) => warning.includes('CharacterName') && warning.includes('could not be read')));
+  } finally {
+    PDFTextField.prototype.getText = originalGetText;
+  }
 });
 
 test('extracts conservative identity and narrative values from flattened digital PDF text', async () => {

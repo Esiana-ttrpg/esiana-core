@@ -110,7 +110,8 @@ export async function populateCharacterSheet(templateBytes: Uint8Array, transfer
 function supportedText(value: string, supported: Set<number>, warnings?: string[], context = 'Text'): string {
   let missing = false;
   const result = Array.from(value, (character) => {
-    if (supported.has(character.codePointAt(0)!)) return character;
+    const codePoint = character.codePointAt(0)!;
+    if (codePoint === 9 || codePoint === 10 || codePoint === 13 || supported.has(codePoint)) return character;
     missing = true;
     return '?';
   }).join('');

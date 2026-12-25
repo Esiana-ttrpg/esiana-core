@@ -1389,7 +1389,7 @@ export async function createWikiPage(
       if (eventId) await linkChronologyPage(tx, ctx, 'events', eventId, createdPage.id, true);
       if (eraId) await linkChronologyPage(tx, ctx, 'eras', eraId, createdPage.id, true);
       return { page: await tx.wikiPage.findUniqueOrThrow({ where: { id: createdPage.id }, select: wikiPageSelect }), duplicate: false };
-    });
+    }, { timeout: importedPortraitBuffer ? 30_000 : 5_000 });
     page = creationResult.page;
     duplicateImport = creationResult.duplicate;
   } catch (error) {

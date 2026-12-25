@@ -30,11 +30,20 @@ model SearchIndexDocument {
   assert.match(out, /@@index\(\[partyVector\]\)/);
 });
 
+test('normalizeSchemaPrismaForSqlite preserves JSON types and quotes object and array defaults', () => {
+  const input = `datasource db { provider = "postgresql" }\nmodel Preferences { prefs Json @default("{}") scopes Json @default("[]") }`;
+  const out = normalizeSchemaPrismaForSqlite(input);
+  assert.match(out, /prefs Json @default\(dbgenerated\("'\{\}'"\)\)/);
+  assert.match(out, /scopes Json @default\(dbgenerated\("'\[\]'"\)\)/);
+  assert.doesNotMatch(out, /prefs Json @default\("\{\}"\)/);
+  assert.doesNotMatch(out, /scopes Json @default\("\[\]"\)/);
+});
+
 test('normalizeMigrationSqlForSqlite rewrites types and drops GIN indexes', () => {
   const sql = `
 CREATE TABLE "SearchIndexDocument" (
   "sourceUpdatedAt" TIMESTAMP(3) NOT NULL,
-  "meta" JSONB,
+  "meta" JSONB NOT NULL DEFAULT '{}',
   "partyVector" tsvector,
   "elevatedVector" tsvector
 );
@@ -46,6 +55,7 @@ CREATE INDEX "SearchIndexDocument_campaignId_typeKey_idx" ON "SearchIndexDocumen
   assert.doesNotMatch(out, /TIMESTAMP\(3\)/);
   assert.match(out, /TEXT/);
   assert.doesNotMatch(out, /JSONB/);
+  assert.match(out, /"meta" TEXT NOT NULL DEFAULT '\{\}'/);
   assert.doesNotMatch(out, /\btsvector\b/);
   assert.doesNotMatch(out, /USING\s+GIN/i);
   assert.match(out, /SearchIndexDocument_campaignId_typeKey_idx/);
