@@ -136,7 +136,7 @@ export function CreatePageModal({
       characterRole: role,
       memberUserId: null,
       fieldValues: Object.fromEntries(
-        getCharacterRoleFieldKeys(role).map((key) => [key, '']),
+        getCharacterRoleFieldKeys(role).map((key) => [key, key === 'title' ? prev.fieldValues.title ?? '' : key === 'Role' ? prev.fieldValues.Role ?? '' : '']),
       ),
     }));
   }
@@ -198,6 +198,7 @@ export function CreatePageModal({
       description: narrative || previous.description,
       fieldValues: {
         ...previous.fieldValues,
+        ...(selection.includeIdentity && transfer.identity.title ? { title: transfer.identity.title } : {}),
         ...(selection.includeIdentity && transfer.identity.profession ? { Role: transfer.identity.profession } : {}),
       },
     }));
@@ -224,8 +225,8 @@ export function CreatePageModal({
       const metadata = {
         ...(defaultMetadata ?? {}),
         ...(initialMetadata ?? {}),
-        ...buildCreateMetadata(categoryTitle, form),
         ...(importedMetadata ?? {}),
+        ...buildCreateMetadata(categoryTitle, form),
       };
       const page = sheetImport && isCharacterCategory
         ? await createCharacterFromSheet({
@@ -374,7 +375,7 @@ export function CreatePageModal({
       aria-modal="true"
       aria-labelledby="create-page-title"
     >
-      <div className="w-full max-w-2xl rounded-xl border border-border bg-surface shadow-xl">
+      <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <h2
             id="create-page-title"
@@ -400,7 +401,8 @@ export function CreatePageModal({
             </button>
           </div>
         </div>
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5">
           {isCharacterCategory ? <CharacterSheetImportReview campaignHandle={campaignHandle} disabled={submitting} onApply={handleApplyCharacterSheet} /> : null}
           {importWarnings.length > 0 ? (
             <div className="rounded-lg border border-amber-900/50 bg-amber-950/30 px-3 py-2 text-sm text-amber-200">
@@ -492,7 +494,8 @@ export function CreatePageModal({
             disabled={submitting}
           />
 
-          <div className="flex flex-wrap gap-3">
+          </div>
+          <div className="sticky bottom-0 flex shrink-0 flex-wrap gap-3 border-t border-border bg-surface px-5 py-3">
             <button
               type="submit"
               disabled={submitting}

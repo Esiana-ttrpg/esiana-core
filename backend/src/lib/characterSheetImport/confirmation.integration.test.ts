@@ -63,12 +63,34 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     assert.equal(firstConcurrent.body.page.id, secondConcurrent.body.page.id);
     assert.equal(await prisma.wikiPage.count({ where: { campaignId: campaign.id, title: 'Concurrent import' } }), 1);
 
+    const differentHashKey = `different-hash-${suffix}`;
+    const differentHashResponses = [mockResponse(), mockResponse()];
+    await Promise.all([
+      createWikiPage(request(gm, owner.id, root.id, differentHashKey, { title: 'One concurrent choice', characterSheetImport: { mechanics: [] } }), differentHashResponses[0] as any),
+      createWikiPage(request(gm, owner.id, root.id, differentHashKey, { title: 'Other concurrent choice', characterSheetImport: { mechanics: [] } }), differentHashResponses[1] as any),
+    ]);
+    assert.deepEqual(differentHashResponses.map((response) => response.statusCode).sort(), [201, 409]);
+    assert.equal(await prisma.wikiPage.count({ where: { campaignId: campaign.id, title: { in: ['One concurrent choice', 'Other concurrent choice'] } } }), 1);
+
     const retry = mockResponse();
     await createWikiPage(request(gm, owner.id, root.id, key, body), retry as any);
     assert.equal(retry.statusCode, 200);
     assert.equal(retry.body.page.id, originalId);
     assert.equal(await prisma.wikiPage.count({ where: { campaignId: campaign.id, title: 'Liora Vale' } }), 1);
     assert.equal(await prisma.characterField.count({ where: { campaignId: campaign.id, characterPageId: originalId } }), 1);
+
+    const participantUser = await prisma.user.create({ data: { email: `sheet-participant-${suffix}@example.test`, passwordHash: 'test' } });
+    await prisma.campaignMember.create({ data: { campaignId: campaign.id, userId: participantUser.id, role: 'PARTICIPANT' } });
+    const participant = await buildCampaignContext({ campaignId: campaign.id, campaignHandle: campaign.handle, campaignOwnerUserId: owner.id, discoverability: 'PRIVATE', allowPlayerChronologyManagement: false, userId: participantUser.id, membershipRole: 'PARTICIPANT', partyId: null });
+    const restrictedId = `restricted-${suffix}`;
+    const restrictedCreate = mockResponse();
+    await createWikiPage(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), restrictedCreate as any);
+    assert.equal(restrictedCreate.statusCode, 201, JSON.stringify(restrictedCreate.body));
+    await prisma.wikiPage.update({ where: { id: restrictedCreate.body.page.id }, data: { visibility: 'DM_Only' } });
+    const deniedReceipt = mockResponse();
+    await createWikiPage(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), deniedReceipt as any);
+    assert.equal(deniedReceipt.statusCode, 403);
+    await prisma.user.delete({ where: { id: participantUser.id } });
 
     const conflict = mockResponse();
     await createWikiPage(request(gm, owner.id, root.id, key, { ...body, title: 'Different character' }), conflict as any);

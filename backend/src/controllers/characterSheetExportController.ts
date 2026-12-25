@@ -37,9 +37,13 @@ export async function exportCharacterSheet(req: CampaignScopedRequest, res: Resp
   const assetId = (transfer as typeof transfer & { artworkAssetId?: string | null }).artworkAssetId;
   let artworkWarning: string | undefined;
   if (assetId) {
-    const artwork = await readPortrait(req, assetId);
-    if (artwork) transfer.artwork = artwork;
-    else artworkWarning = 'Portrait was omitted because it is unavailable or not visible to you.';
+    try {
+      const artwork = await readPortrait(req, assetId);
+      if (artwork) transfer.artwork = artwork;
+      else artworkWarning = 'Portrait was omitted because it is unavailable or not visible to you.';
+    } catch {
+      artworkWarning = 'Portrait was omitted because it is unavailable or not visible to you.';
+    }
   }
   const { bytes, warnings: templateWarnings } = await populateCharacterSheet(await createOriginalDnd5eTemplate(), transfer, dnd5eReferenceAdapter, esianaDnd5eTemplate);
   const warnings = artworkWarning ? [...templateWarnings, artworkWarning] : templateWarnings;

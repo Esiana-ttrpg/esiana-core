@@ -4,7 +4,7 @@ export interface CharacterSheetPdfPagePreview { dataUrl: string; width: number; 
 export async function renderCharacterSheetPdfPage(file: File, pageNumber: number): Promise<CharacterSheetPdfPagePreview> {
   const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist');
   GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mjs', import.meta.url).toString();
-  const task = getDocument({ data: await file.arrayBuffer(), isEvalSupported: false, useSystemFonts: false, maxImageSize: 3_000_000, canvasMaxAreaInBytes: 12_000_000 });
+  const task = getDocument({ data: await file.arrayBuffer(), isEvalSupported: false, useSystemFonts: false, maxImageSize: 3_000_000, canvasMaxAreaInBytes: 12_000_000 } as Parameters<typeof getDocument>[0]);
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -18,7 +18,7 @@ export async function renderCharacterSheetPdfPage(file: File, pageNumber: number
         canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
         const context = canvas.getContext('2d');
         if (!context) throw new Error('PDF page preview is not available in this browser.');
-        await page.render({ canvasContext: context, viewport }).promise;
+        await page.render({ canvas, canvasContext: context, viewport }).promise;
         page.cleanup();
         return { dataUrl: canvas.toDataURL('image/jpeg', 0.82), width: canvas.width, height: canvas.height };
       })(),

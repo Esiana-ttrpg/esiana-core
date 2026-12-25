@@ -38,11 +38,11 @@ export async function apiFetch<T>(
   const isFormData = init?.body instanceof FormData;
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: 'include',
+    ...init,
     headers: {
       ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
       ...init?.headers,
     },
-    ...init,
   });
 
   if (!res.ok) {
@@ -79,11 +79,11 @@ export async function apiFetchOptional<T>(
   const isFormData = init?.body instanceof FormData;
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: 'include',
+    ...init,
     headers: {
       ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
       ...init?.headers,
     },
-    ...init,
   });
 
   if (res.status === 401) return null;

@@ -26,8 +26,18 @@ export const dnd5eImportAdapter: CharacterSheetImportAdapter = {
       return { ...field, key: key ?? (normalize(field.id) || field.id), label: field.id, group };
     });
     const mapped = mappedAll.filter((field) => field.value.trim());
-    const get = (key: keyof typeof aliases) => mapped.find((field) => semantic(field.id) === key)?.value;
-    const unmappedFields: CharacterTransferField[] = mapped.filter((field) => field.group === 'unmapped').map(({ key, label, value }) => ({ key, label, value }));
+    const selected = new Map<keyof typeof aliases, string>();
+    const conflicts = new Set<typeof mapped[number]>();
+    for (const key of Object.keys(aliases) as Array<keyof typeof aliases>) {
+      const candidates = mapped.filter((field) => semantic(field.id) === key);
+      if (candidates.length) {
+        selected.set(key, candidates[0].value);
+        const distinct = new Set(candidates.map((field) => field.value.trim()));
+        if (distinct.size > 1) candidates.slice(1).filter((field) => field.value.trim() !== candidates[0].value.trim()).forEach((field) => conflicts.add(field));
+      }
+    }
+    const get = (key: keyof typeof aliases) => selected.get(key);
+    const unmappedFields: CharacterTransferField[] = mapped.filter((field) => field.group === 'unmapped' || conflicts.has(field)).map(({ key, label, value }) => ({ key, label, value }));
     const mechanics: CharacterTransferField[] = mapped.filter((field) => field.group === 'mechanics').map(({ key, label, value }) => ({ key, label, value }));
     const normalizedIds = fields.map((field) => normalize(field.id));
     const esiana = ['character_name', 'character_class', 'character_description'].every((name) => normalizedIds.includes(normalize(name)));
@@ -36,6 +46,7 @@ export const dnd5eImportAdapter: CharacterSheetImportAdapter = {
     const hasDnd5eMarkers = normalizedIds.some((name) => ['classlevel', 'race', 'armorclass', 'hitpoints', 'strength', 'dexterity', 'characterclass'].includes(name));
     const warnings: string[] = [];
     if (unmappedFields.length) warnings.push(`${unmappedFields.length} filled field(s) could not be mapped automatically and are shown for review.`);
+    if (conflicts.size) warnings.push(`${conflicts.size} conflicting alias value(s) are preserved as unmapped fields for review.`);
     return {
       transfer: {
         identity: { name: get('name') ?? '', title: get('title'), profession: get('profession'), ancestry: get('ancestry'), background: get('background') },
@@ -49,7 +60,7 @@ export const dnd5eImportAdapter: CharacterSheetImportAdapter = {
       },
       detectedTemplateId: esiana ? esianaDnd5eTemplate.id : commonDnd2014 ? 'dnd5e-2014-three-page-fillable' : fields.length ? 'dnd5e-fillable-unknown' : null,
       detectedSystemId: hasDnd5eMarkers || esiana ? 'dnd5e' : null,
-      extractedFields: mapped.map(({ id, key, label, value, group }) => ({ key, label, value, sourceFieldId: id, group })),
+      extractedFields: mapped.map(({ id, key, label, value, group }) => ({ key, label, value, sourceFieldId: id, group: conflicts.has(mappedAll.find((entry) => entry.id === id)!) ? 'unmapped' : group })),
       unmappedFields,
       warnings,
     };

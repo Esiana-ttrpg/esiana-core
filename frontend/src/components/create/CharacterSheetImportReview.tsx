@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { previewCharacterSheetImport, type CharacterSheetImportPreview } from '@/lib/characterSheetImport';
 import type { CharacterTransfer } from '@shared/characterTransfer';
 import { cropCharacterSheetRegion, renderCharacterSheetPdfPage, type CharacterSheetPdfPagePreview } from '@/lib/characterSheetPdfPagePreview';
+import { AsyncSelectionGuard } from '@/lib/asyncSelectionGuard';
 
 export interface CharacterSheetImportSelection {
   transfer: CharacterTransfer;
@@ -20,6 +21,7 @@ interface Props {
 
 export function CharacterSheetImportReview({ campaignHandle, disabled = false, onApply }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const cropRevision = useRef(new AsyncSelectionGuard());
   const [preview, setPreview] = useState<CharacterSheetImportPreview | null>(null);
   const [transfer, setTransfer] = useState<CharacterTransfer | null>(null);
   const [system, setSystem] = useState('dnd5e');
@@ -39,7 +41,8 @@ export function CharacterSheetImportReview({ campaignHandle, disabled = false, o
 
   async function chooseFile(file: File | undefined) {
     if (!file) return;
-    setBusy(true); setError(null); setPreview(null); setTransfer(null); setSourceFile(file); setPagePreview(null); setPortrait(undefined); setRegion(null); setPageNumber(1);
+    cropRevision.current.invalidate();
+    setBusy(true); setError(null); setPortraitError(null); setPreview(null); setTransfer(null); setSourceFile(file); setPagePreview(null); setPortrait(undefined); setRegion(null); setPageNumber(1);
     try {
       const result = await previewCharacterSheetImport(campaignHandle, file);
       setPreview(result); setTransfer(structuredClone(result.transfer));
@@ -55,8 +58,9 @@ export function CharacterSheetImportReview({ campaignHandle, disabled = false, o
 
   async function showPage(nextPage: number) {
     if (!sourceFile || !preview || nextPage < 1 || nextPage > preview.pageCount) return;
-    setBusy(true); setPortraitError(null); setRegion(null);
-    try { setPagePreview(await renderCharacterSheetPdfPage(sourceFile, nextPage)); setPageNumber(nextPage); }
+    cropRevision.current.invalidate();
+    setBusy(true); setPortraitError(null); setRegion(null); setPageNumber(nextPage); setPagePreview(null); setPortrait(undefined);
+    try { const rendered = await renderCharacterSheetPdfPage(sourceFile, nextPage); setPagePreview(rendered); }
     catch (reason) { setPortraitError(reason instanceof Error ? reason.message : 'Could not render this PDF page.'); }
     finally { setBusy(false); }
   }
@@ -89,7 +93,7 @@ export function CharacterSheetImportReview({ campaignHandle, disabled = false, o
               <select aria-label="Detected game system" value={system} onChange={(event) => setSystem(event.target.value)} className="mt-1 w-full rounded border border-border bg-background p-2 text-foreground"><option value="dnd5e">D&amp;D 5e</option></select>
             </label>
             <label className="text-xs text-muted">Sheet template
-              <select aria-label="Detected sheet template" value={template} onChange={(event) => setTemplate(event.target.value)} className="mt-1 w-full rounded border border-border bg-background p-2 text-foreground">
+              <select aria-label="Detected sheet template" value={template} disabled className="mt-1 w-full rounded border border-border bg-background p-2 text-foreground disabled:opacity-70">
                 <option value="auto">Auto detected</option><option value="esiana-dnd5e-narrative">Esiana Narrative v1</option><option value="dnd5e-2014-three-page-fillable">Three-page D&amp;D 5e fillable sheet</option><option value="dnd5e-fillable-unknown">Other fillable D&amp;D 5e PDF</option>
               </select>
             </label>
@@ -115,14 +119,14 @@ export function CharacterSheetImportReview({ campaignHandle, disabled = false, o
           <section className="space-y-2 rounded border border-border p-2" aria-label="Select character portrait">
             <p className="text-sm font-medium text-foreground">Portrait from PDF</p>
             <p className="text-xs text-muted">Select a region containing the character portrait. The page stays in this browser; only your selected crop is sent if you confirm.</p>
-            {portrait ? <div className="flex items-start gap-3"><img src={portrait} alt="Selected character portrait crop" className="max-h-40 max-w-40 rounded object-contain" /><div className="flex gap-2"><button type="button" onClick={() => { setPortrait(undefined); setRegion(null); }} className="rounded border border-border px-2 py-1 text-xs">Replace portrait</button><button type="button" onClick={() => { setPortrait(undefined); setRegion(null); }} className="rounded border border-border px-2 py-1 text-xs">Skip portrait</button></div></div> : <>
+            {portrait ? <div className="flex items-start gap-3"><img src={portrait} alt="Selected character portrait crop" className="max-h-40 max-w-40 rounded object-contain" /><div className="flex gap-2"><button type="button" onClick={() => { cropRevision.current.invalidate(); setPortrait(undefined); setRegion(null); }} className="rounded border border-border px-2 py-1 text-xs">Replace portrait</button><button type="button" onClick={() => { cropRevision.current.invalidate(); setPortrait(undefined); setRegion(null); }} className="rounded border border-border px-2 py-1 text-xs">Skip portrait</button></div></div> : <>
               <div className="flex items-center gap-2 text-xs"><label>Page <input aria-label="Portrait source page" type="number" min={1} max={preview.pageCount} value={pageNumber} disabled={busy} onChange={(event) => void showPage(Number(event.target.value))} className="w-16 rounded border border-border bg-background p-1 text-foreground" /></label><span>of {preview.pageCount}</span><button type="button" onClick={() => void showPage(Math.min(preview.pageCount, pageNumber + 1))} disabled={pageNumber >= preview.pageCount || busy} className="rounded border border-border px-2 py-1">Next page</button></div>
-              {pagePreview ? <div className="relative mx-auto w-fit max-w-full touch-none select-none" onPointerDown={(event) => { const point = pointFromPointer(event); if (point) { event.currentTarget.setPointerCapture(event.pointerId); setRegionStart(point); setRegion({ x: point.x, y: point.y, width: 0, height: 0 }); } }} onPointerMove={(event) => { if (!regionStart) return; const point = pointFromPointer(event); if (point) setRegion({ x: Math.min(regionStart.x, point.x), y: Math.min(regionStart.y, point.y), width: Math.abs(point.x - regionStart.x), height: Math.abs(point.y - regionStart.y) }); }} onPointerUp={() => setRegionStart(null)}>
+              {pagePreview ? <div className="relative mx-auto w-fit max-w-full touch-none select-none" onPointerDown={(event) => { const point = pointFromPointer(event); if (point) { cropRevision.current.invalidate(); setPortrait(undefined); event.currentTarget.setPointerCapture(event.pointerId); setRegionStart(point); setRegion({ x: point.x, y: point.y, width: 0, height: 0 }); } }} onPointerMove={(event) => { if (!regionStart) return; const point = pointFromPointer(event); if (point) setRegion({ x: Math.min(regionStart.x, point.x), y: Math.min(regionStart.y, point.y), width: Math.abs(point.x - regionStart.x), height: Math.abs(point.y - regionStart.y) }); }} onPointerUp={() => setRegionStart(null)}>
                 <img src={pagePreview.dataUrl} alt={`PDF page ${pageNumber} for portrait selection`} className="block max-h-[65vh] max-w-full" draggable={false} />
                 {region && <div className="pointer-events-none absolute border-2 border-primary bg-primary/20" style={{ left: `${region.x / pagePreview.width * 100}%`, top: `${region.y / pagePreview.height * 100}%`, width: `${region.width / pagePreview.width * 100}%`, height: `${region.height / pagePreview.height * 100}%` }} />}
               </div> : <p className="text-xs text-muted">{busy ? 'Rendering page…' : 'Page preview unavailable.'}</p>}
               {portraitError && <p role="alert" className="text-xs text-destructive">{portraitError}</p>}
-              <div className="flex gap-2"><button type="button" disabled={!region || region.width < 24 || region.height < 24 || busy} onClick={() => { if (pagePreview && region) void cropCharacterSheetRegion(pagePreview, region).then(setPortrait).catch((reason) => setPortraitError(reason instanceof Error ? reason.message : 'Could not crop portrait.')); }} className="rounded bg-primary px-2 py-1 text-xs text-background disabled:opacity-50">Use selected region</button><button type="button" onClick={() => { setPortrait(undefined); setRegion(null); }} className="rounded border border-border px-2 py-1 text-xs">Skip portrait</button></div>
+              <div className="flex gap-2"><button type="button" disabled={!region || region.width < 24 || region.height < 24 || busy} onClick={() => { if (pagePreview && region) { const owner = cropRevision.current.begin(); void cropCharacterSheetRegion(pagePreview, region).then((result) => { if (cropRevision.current.isCurrent(owner)) { setPortrait(result); setPortraitError(null); } }).catch((reason) => { if (cropRevision.current.isCurrent(owner)) setPortraitError(reason instanceof Error ? reason.message : 'Could not crop portrait.'); }); } }} className="rounded bg-primary px-2 py-1 text-xs text-background disabled:opacity-50">Use selected region</button><button type="button" onClick={() => { cropRevision.current.invalidate(); setPortrait(undefined); setRegion(null); }} className="rounded border border-border px-2 py-1 text-xs">Skip portrait</button></div>
             </>}
           </section>
           {preview.warnings.map((warning, index) => <p key={`${index}-${warning}`} className="text-xs text-amber-300">{warning}</p>)}

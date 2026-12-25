@@ -11,7 +11,7 @@ import type { Response } from 'express';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { CharacterSheetImportConfirmationError, characterSheetImportRequestHash, parseSelectedImportMechanics, persistCharacterSheetImportRows, validateCharacterSheetImportIdempotencyKey } from '../lib/characterSheetImport/confirmation.js';
+import { CharacterSheetImportConfirmationError, characterSheetImportRequestHash, parseSelectedImportMechanics, persistCharacterSheetImportRows, stripGeneratedTopLevelBlockIds, validateCharacterSheetImportIdempotencyKey } from '../lib/characterSheetImport/confirmation.js';
 import { ingestImageBuffer } from '../lib/assetIngest.js';
 import { deleteAssetStoragePointers } from '../lib/assetFiles.js';
 import mammoth from 'mammoth';
@@ -1150,11 +1150,7 @@ export async function createWikiPage(
     const normalizedRequest = {
       title: title.trim(), parentId: resolvedParentId,
       metadata: metadata && typeof metadata === 'object' ? metadata : {},
-      blocks: Array.isArray(blocks) ? blocks.map((block) => {
-        if (!block || typeof block !== 'object') return block;
-        const { id: _generatedBlockId, ...content } = block as Record<string, unknown>;
-        return content;
-      }) : [],
+        blocks: stripGeneratedTopLevelBlockIds(blocks),
       visibility: visibility ?? null,
       mechanics: selectedImportMechanics,
       artwork: importedPortraitBuffer?.toString('base64') ?? null,
@@ -1167,6 +1163,7 @@ export async function createWikiPage(
       if (receipt.requestHash !== importRequestHash) { res.status(409).json({ error: 'This confirmation key was already used for different character data.' }); return; }
       const existingPage = await prisma.wikiPage.findFirst({ where: { id: receipt.resourceId, campaignId: ctx.campaignId, deletedAt: null }, select: wikiPageSelect });
       if (!existingPage) { res.status(410).json({ error: 'The character created by this confirmation no longer exists.' }); return; }
+      if (!canViewWikiPage(existingPage.visibility, ctx)) { res.status(403).json({ error: 'Forbidden: page not visible to your role' }); return; }
       res.status(200).json({ page: existingPage });
       return;
     }
@@ -1351,6 +1348,7 @@ export async function createWikiPage(
           if (receipt.requestHash !== importRequestHash) throw new CharacterSheetImportConfirmationError('This confirmation key was already used for different character data.', 409);
           const existingPage = await tx.wikiPage.findFirst({ where: { id: receipt.resourceId, campaignId: ctx.campaignId, deletedAt: null }, select: wikiPageSelect });
           if (!existingPage) throw new CharacterSheetImportConfirmationError('The character created by this confirmation no longer exists.', 410);
+          if (!canViewWikiPage(existingPage.visibility, ctx)) throw new CharacterSheetImportConfirmationError('Forbidden: page not visible to your role', 403);
           return { page: existingPage, duplicate: true };
         }
         if (receipt) await tx.assetOperationIdempotency.delete({ where: { id: receipt.id } });
@@ -1398,20 +1396,29 @@ export async function createWikiPage(
     await cleanupNormalizedInlineImages(createdInlineImageAssetIds);
     await deleteAssetStoragePointers(portraitStorageUrls);
     if (error instanceof CharacterSheetImportConfirmationError) { res.status(error.status).json({ error: error.message }); return; }
+    if (error instanceof UploadValidationError) { res.status(400).json({ error: error.message }); return; }
     if (importIdempotencyKey && importRequestHash && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       const receipt = await prisma.assetOperationIdempotency.findUnique({ where: {
         campaignId_userId_operation_key: { campaignId: ctx.campaignId, userId: req.user!.id, operation: 'character_sheet_import.create', key: importIdempotencyKey },
       } });
+      if (receipt && receipt.requestHash !== importRequestHash) {
+        res.status(409).json({ error: 'This confirmation key was already used for different character data.' }); return;
+      }
       if (receipt?.requestHash === importRequestHash) {
         const existingPage = await prisma.wikiPage.findFirst({ where: { id: receipt.resourceId, campaignId: ctx.campaignId, deletedAt: null }, select: wikiPageSelect });
-        if (existingPage) { res.status(200).json({ page: existingPage }); return; }
+        if (!existingPage) { res.status(410).json({ error: 'The character created by this confirmation no longer exists.' }); return; }
+        if (!canViewWikiPage(existingPage.visibility, ctx)) { res.status(403).json({ error: 'Forbidden: page not visible to your role' }); return; }
+        res.status(200).json({ page: existingPage }); return;
       }
     }
     if (error instanceof EraError || error instanceof ChronologyWorkspaceError) { res.status(error.status).json({ error: error.message }); return; }
     throw error;
   }
 
-  if (duplicateImport) { res.status(200).json({ page }); return; }
+  if (duplicateImport) {
+    await cleanupNormalizedInlineImages(createdInlineImageAssetIds);
+    res.status(200).json({ page }); return;
+  }
 
   await ensurePageNarrativeStatusOnCreate({
     campaignId: ctx.campaignId,

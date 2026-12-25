@@ -27,16 +27,16 @@ export class CharacterSheetPdfError extends Error {
   }
 }
 
-function readFieldValue(field: any): string {
+function readFieldValue(field: any): { value: string; error?: string } {
   try {
-    if (typeof field.getText === 'function') return String(field.getText() ?? '').trim();
-    if (typeof field.isChecked === 'function') return field.isChecked() ? 'Yes' : '';
+    if (typeof field.getText === 'function') return { value: String(field.getText() ?? '').trim() };
+    if (typeof field.isChecked === 'function') return { value: field.isChecked() ? 'Yes' : '' };
     if (typeof field.getSelected === 'function') {
       const selected = field.getSelected();
-      return (Array.isArray(selected) ? selected : [selected]).filter(Boolean).join(', ');
+      return { value: (Array.isArray(selected) ? selected : [selected]).filter(Boolean).join(', ') };
     }
-  } catch { /* Malformed individual fields are reported by the caller. */ }
-  return '';
+    return { value: '' };
+  } catch (error) { return { value: '', error: error instanceof Error ? error.message : 'Unreadable field' }; }
 }
 
 export async function readCharacterSheetPdf(bytes: Uint8Array, filename = 'character-sheet.pdf'): Promise<CharacterSheetPdfPreview> {
@@ -68,13 +68,16 @@ export async function readCharacterSheetPdf(bytes: Uint8Array, filename = 'chara
     else warnings.push('Flattened PDF values were mapped only when an explicit supported label and value appeared together. Review every extracted value.');
   }
   const values: Array<{ id: string; value: string }> = [];
+  const fieldWarnings: string[] = [];
   for (const field of fields) {
-    const sourceFieldId = field.getName();
-    const value = readFieldValue(field);
-    values.push({ id: sourceFieldId, value });
+    let sourceFieldId = '<unknown field>';
+    try { sourceFieldId = field.getName(); } catch { fieldWarnings.push('A PDF field could not be identified or read.'); continue; }
+    const result = readFieldValue(field);
+    if (result.error) { fieldWarnings.push(`PDF field “${sourceFieldId}” could not be read.`); continue; }
+    values.push({ id: sourceFieldId, value: result.value });
   }
   const mapped = fields.length ? dnd5eImportAdapter.mapFields(values) : dnd5eImportAdapter.mapFields(flattenedFields.map((field) => ({ id: field.label, value: field.value })));
-  warnings.push(...mapped.warnings);
+  warnings.push(...fieldWarnings, ...mapped.warnings);
   if (filename && /dnd|5e|pathfinder/i.test(filename) && !mapped.detectedTemplateId) warnings.push('The file name suggests a character sheet, but no supported fillable field template was identified.');
   return {
     transfer: mapped.transfer, detectedSystem: mapped.detectedSystemId, detectedTemplate: mapped.detectedTemplateId,

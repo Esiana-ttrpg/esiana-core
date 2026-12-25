@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { characterSheetImportRequestHash, parseSelectedImportMechanics, persistCharacterSheetImportRows } from './confirmation.js';
+import { characterSheetImportRequestHash, parseSelectedImportMechanics, persistCharacterSheetImportRows, stripGeneratedTopLevelBlockIds } from './confirmation.js';
 
 test('confirmation writes supplementary fields and idempotency receipt with the character transaction', async () => {
   const state = { pages: [] as Array<{ id: string }>, fields: [] as unknown[], receipts: [] as unknown[] };
@@ -38,5 +38,13 @@ test('failed supplementary field creation rejects the transaction callback befor
 test('confirmation validation discards empty mechanics and bounds client supplied fields', () => {
   assert.deepEqual(parseSelectedImportMechanics([{ key: 'hp', label: 'Hit Points', value: '12' }, { label: 'Empty', value: '  ' }]), [{ key: 'hp', label: 'Hit Points', value: '12' }]);
   assert.throws(() => parseSelectedImportMechanics([{ label: '', value: 'x' }]), /labels must/);
-  assert.equal(characterSheetImportRequestHash([{ id: 'generated-a', content: 'same' }]), characterSheetImportRequestHash([{ id: 'generated-b', content: 'same' }]));
+  assert.notEqual(characterSheetImportRequestHash([{ id: 'wiki-link-a', content: 'same' }]), characterSheetImportRequestHash([{ id: 'wiki-link-b', content: 'same' }]));
+});
+
+test('request comparison strips generated block ids but preserves nested wiki link ids', () => {
+  const a = stripGeneratedTopLevelBlockIds([{ id: 'generated-a', content: { wikiLink: { attrs: { id: 'page-a' } } } }]);
+  const b = stripGeneratedTopLevelBlockIds([{ id: 'generated-b', content: { wikiLink: { attrs: { id: 'page-b' } } } }]);
+  const c = stripGeneratedTopLevelBlockIds([{ id: 'generated-c', content: { wikiLink: { attrs: { id: 'page-a' } } } }]);
+  assert.notEqual(characterSheetImportRequestHash(a), characterSheetImportRequestHash(b));
+  assert.equal(characterSheetImportRequestHash(a), characterSheetImportRequestHash(c));
 });

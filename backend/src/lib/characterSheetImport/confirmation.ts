@@ -35,7 +35,7 @@ export async function persistCharacterSheetImportRows<TPage extends CharacterShe
 }
 
 export class CharacterSheetImportConfirmationError extends Error {
-  constructor(message: string, readonly status: 400 | 409 | 410) { super(message); }
+  constructor(message: string, readonly status: 400 | 403 | 409 | 410) { super(message); }
 }
 
 export function parseSelectedImportMechanics(raw: unknown): CharacterTransferField[] {
@@ -54,14 +54,18 @@ export function parseSelectedImportMechanics(raw: unknown): CharacterTransferFie
 }
 
 export function characterSheetImportRequestHash(input: unknown): string {
-  const removeGeneratedIds = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(removeGeneratedIds);
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
-      .filter(([key]) => key !== 'id')
-      .map(([key, child]) => [key, removeGeneratedIds(child)]));
-  };
-  return createHash('sha256').update(JSON.stringify(removeGeneratedIds(input))).digest('hex');
+  // The controller strips generated IDs from only the top-level WikiBlocks.
+  // Nested semantic IDs (for example content.wikiLink.attrs.id) stay hashed.
+  return createHash('sha256').update(JSON.stringify(input)).digest('hex');
+}
+
+export function stripGeneratedTopLevelBlockIds(blocks: unknown): unknown[] {
+  if (!Array.isArray(blocks)) return [];
+  return blocks.map((block) => {
+    if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
+    const { id: _generatedBlockId, ...content } = block as Record<string, unknown>;
+    return content;
+  });
 }
 
 export function validateCharacterSheetImportIdempotencyKey(value: string | undefined): string {

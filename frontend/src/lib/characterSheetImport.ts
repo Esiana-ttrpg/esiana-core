@@ -36,19 +36,19 @@ export interface CreateCharacterFromSheetInput {
 
 export async function createCharacterFromSheet(input: CreateCharacterFromSheetInput): Promise<WikiTreeNode> {
   const { campaignHandle, parentId, form, transfer } = input;
-  const narrative = input.includeNarrative ? form.description : '';
+  const narrative = form.description;
   const metadata = {
     ...buildCreateMetadata('Characters', form),
     ...(input.includeIdentity ? {
-      ...(transfer.identity.title ? { title: transfer.identity.title } : {}),
-      ...(transfer.identity.profession ? { profession: transfer.identity.profession } : {}),
+      ...(form.fieldValues.title?.trim() ? { title: form.fieldValues.title.trim() } : transfer.identity.title ? { title: transfer.identity.title } : {}),
+      ...(form.fieldValues.Role?.trim() ? { profession: form.fieldValues.Role.trim() } : transfer.identity.profession ? { profession: transfer.identity.profession } : {}),
       ...(transfer.identity.ancestry ? { ancestry: transfer.identity.ancestry } : {}),
       ...(transfer.identity.background ? { background: transfer.identity.background } : {}),
     } : {}),
   };
   const response = await apiFetch<{ page: WikiTreeNode }>(`/campaigns/${campaignHandle}/wiki/import-character-sheet-confirm`, {
     method: 'POST',
-    headers: { 'Idempotency-Key': input.idempotencyKey },
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': input.idempotencyKey },
     body: JSON.stringify({
       title: form.name.trim(), parentId, metadata,
       blocks: buildCreateBlocks('Characters', narrative), visibility: form.visibility,

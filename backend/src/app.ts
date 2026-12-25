@@ -105,7 +105,8 @@ export async function createApp(): Promise<Express> {
         err.message.includes('not supported') ||
         err.message.includes('Only .txt') ||
         err.message.includes('must be') ||
-        err.message.includes('Unexpected upload')
+         err.message.includes('Unexpected upload') ||
+         err.message.includes('Character sheet import accepts PDF files only')
       ) {
         res.status(400).json({ error: err.message });
         return;

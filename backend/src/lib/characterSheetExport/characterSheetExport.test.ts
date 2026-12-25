@@ -19,6 +19,29 @@ test('minimal character export leaves unavailable values blank and preserves edi
   assert.deepEqual(result.warnings, []);
 });
 
+test('Unicode Latin text survives export and portrait frame stays clear of editable fields', async () => {
+  const transfer: CharacterTransfer = { ...minimal, identity: { name: 'Zoë Élodie', title: 'Café keeper', profession: 'Résumé guide' }, narrative: { description: 'A naïve cartographer.', sections: [] } };
+  const result = await populateCharacterSheet(await createOriginalDnd5eTemplate(), transfer, dnd5eReferenceAdapter, esianaDnd5eTemplate);
+  const pdf = await PDFDocument.load(result.bytes);
+  const form = pdf.getForm();
+  assert.equal(form.getTextField('character_name').getText(), 'Zoë Élodie');
+  assert.equal(form.getTextField('character_title').getText(), 'Café keeper');
+  const profession = form.getTextField('character_class').acroField.getWidgets()[0]!.getRectangle();
+  const description = form.getTextField('character_description').acroField.getWidgets()[0]!.getRectangle();
+  const portrait = { x: 405, y: 650, width: 130, height: 125 };
+  const overlaps = (rect: { x: number; y: number; width: number; height: number }) => portrait.x < rect.x + rect.width && portrait.x + portrait.width > rect.x && portrait.y < rect.y + rect.height && portrait.y + portrait.height > rect.y;
+  assert.equal(overlaps(profession), false);
+  assert.equal(overlaps(description), false);
+});
+
+test('export warns when text contains glyphs outside the bundled font subset', async () => {
+  const transfer: CharacterTransfer = { ...minimal, identity: { name: '漢 Character' } };
+  const result = await populateCharacterSheet(await createOriginalDnd5eTemplate(), transfer, dnd5eReferenceAdapter, esianaDnd5eTemplate);
+  const pdf = await PDFDocument.load(result.bytes);
+  assert.equal(pdf.getForm().getTextField('character_name').getText(), '? Character');
+  assert.ok(result.warnings.some((warning) => warning.includes('font subset')));
+});
+
 test('artwork permission gate allows party portraits and excludes DM only portraits for participants', () => {
   const asset = { id: 'portrait', url: '/uploads/p.png', displayUrl: null, thumbnailUrl: null, type: AssetTypes.GENERIC, visibility: 'Party', campaignId: 'c1', expiresAt: null, campaign: { discoverability: 'private', campaignOwnerUserId: 'owner' } };
   assert.equal(evaluateAssetAccess(asset, CampaignMemberRoles.PARTICIPANT, 'full', 'member').ok, true);

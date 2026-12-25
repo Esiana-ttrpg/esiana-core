@@ -88,6 +88,21 @@ test('partially populated and unknown fillable fields are preserved without inve
   assert.equal(preview.detectedTemplate, 'dnd5e-fillable-unknown');
 });
 
+test('distinct repeated aliases remain unmapped while equal aliases are deduplicated', async () => {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([612, 792]);
+  const fields = [['Name', 'Mara'], ['CharacterName', 'Different Mara'], ['CharacterName2', 'Mara']] as const;
+  for (const [name, value] of fields) {
+    const field = pdf.getForm().createTextField(name);
+    field.setText(value);
+    field.addToPage(page, { x: 20, y: 700 - pdf.getForm().getFields().length * 24, width: 200, height: 18 });
+  }
+  const preview = await readCharacterSheetPdf(await pdf.save());
+  assert.equal(preview.transfer.identity.name, 'Mara');
+  assert.deepEqual(preview.unmappedFields.map((field) => field.value), ['Different Mara']);
+  assert.ok(preview.warnings.some((warning) => warning.includes('conflicting alias')));
+});
+
 test('extracts conservative identity and narrative values from flattened digital PDF text', async () => {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage([612, 792]);
