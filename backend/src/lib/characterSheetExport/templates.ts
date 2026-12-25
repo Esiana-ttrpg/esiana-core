@@ -38,7 +38,7 @@ export async function createOriginalDnd5eTemplate(): Promise<Uint8Array> {
   const font = await pdf.embedFont(fontBytes, { subset: true });
   const page = pdf.addPage([612, 792]);
   page.drawText('ESIANA  |  CHARACTER STORY', { x: 42, y: 750, size: 18, font, color: rgb(0.16, 0.2, 0.25) });
-  page.drawText('Original narrative template Â· D&D 5e reference adapter Â· version 1.0.0', { x: 42, y: 730, size: 8, font, color: rgb(0.35, 0.38, 0.42) });
+  page.drawText('Original narrative template · D&D 5e reference adapter · version 1.0.0', { x: 42, y: 730, size: 8, font, color: rgb(0.35, 0.38, 0.42) });
   const form = pdf.getForm();
   const fields = [
     ['character_name', 'Character name', 42, 670, 340, 32],
@@ -71,9 +71,9 @@ export async function populateCharacterSheet(templateBytes: Uint8Array, transfer
   const warnings = [...mapped.warnings];
   const knownFields = new Set(form.getFields().map((field) => field.getName()));
   for (const [fieldId, value] of Object.entries(mapped.values)) {
-    if (!knownFields.has(fieldId)) { warnings.push(`Template field â€œ${fieldId}â€ is unavailable.`); continue; }
-    try { form.getTextField(fieldId).setText(supportedText(value, fontCharacterSet, warnings, `Template field â€œ${fieldId}â€`)); }
-    catch { warnings.push(`Template field â€œ${fieldId}â€ does not accept text.`); }
+    if (!knownFields.has(fieldId)) { warnings.push(`Template field “${fieldId}” is unavailable.`); continue; }
+    try { form.getTextField(fieldId).setText(supportedText(value, fontCharacterSet, warnings, `Template field “${fieldId}”`)); }
+    catch { warnings.push(`Template field “${fieldId}” does not accept text.`); }
   }
   if (transfer.artwork) {
     try {
@@ -93,11 +93,11 @@ export async function populateCharacterSheet(templateBytes: Uint8Array, transfer
         warnings.push(`${transfer.customFields.length} supplementary field(s) exceeded the available page capacity.`);
         break;
       }
-      const label = supportedText(`${field.label}:`, fontCharacterSet, warnings, `Supplementary field â€œ${field.label}â€`);
+      const label = supportedText(`${field.label}:`, fontCharacterSet, warnings, `Supplementary field “${field.label}”`);
       const value = field.value.replace(/\s+/g, ' ').trim();
-      const shortened = value.length > 420 ? `${value.slice(0, 417)}â€¦` : value;
-      const shown = supportedText(shortened || 'â€”', fontCharacterSet, warnings, `Supplementary field â€œ${field.label}â€`);
-      if (shown.length !== value.length) warnings.push(`Supplementary field â€œ${field.label}â€ was shortened to fit the export.`);
+      const shortened = value.length > 420 ? `${value.slice(0, 417)}…` : value;
+      const shown = supportedText(shortened || '—', fontCharacterSet, warnings, `Supplementary field “${field.label}”`);
+      if (value.length > 420) warnings.push(`Supplementary field “${field.label}” was shortened to fit the export.`);
       page.drawText(label, { x: 42, y, size: 9, font: heading, color: rgb(0.25, 0.28, 0.32), maxWidth: 110 });
       page.drawText(shown, { x: 160, y, size: 9, font, color: rgb(0.18, 0.2, 0.22), maxWidth: 410, lineHeight: 12 });
       y -= Math.max(24, Math.ceil(shown.length / 85) * 12 + 10);

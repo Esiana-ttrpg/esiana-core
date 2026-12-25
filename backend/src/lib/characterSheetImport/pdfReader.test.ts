@@ -74,6 +74,10 @@ test('maps a generated fixture matching the supplied three-page D&D 5e fillable 
   assert.equal(preview.transfer.identity.background, 'Sage');
   assert.equal(preview.transfer.narrative.backstory, 'She collected songs from old libraries.');
   assert.match(preview.transfer.narrative.appearance ?? '', /Age: 28/);
+  assert.match(preview.transfer.narrative.appearance ?? '', /Height: 5 ft 7 in/);
+  assert.match(preview.transfer.narrative.appearance ?? '', /Eyes: Green/);
+  assert.ok(!preview.warnings.some((warning) => warning.includes('conflicting alias')));
+  assert.ok(!preview.unmappedFields.some((field) => ['28', '5 ft 7 in', 'Green'].includes(field.value)));
   assert.deepEqual(preview.transfer.mechanics?.map((field) => field.label), ['Features and Traits', 'Spells 1014']);
 });
 

@@ -26,6 +26,7 @@ import {
   createNotebookArc,
   createNewSessionTimeline,
   createWikiPage,
+  confirmCharacterSheetImport,
   deleteNotebookArc,
   deleteWikiPage,
   deleteSessionNotePage,
@@ -1370,7 +1371,7 @@ campaignScopedRouter.post(
   requirePageCreate,
   rateLimitPolicy('expensive'),
   characterSheetImportJsonBody,
-  createWikiPage,
+  confirmCharacterSheetImport,
 );
 
 campaignScopedRouter.post(

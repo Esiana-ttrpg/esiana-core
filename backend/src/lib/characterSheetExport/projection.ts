@@ -8,7 +8,7 @@ import { parseCharacterMetadata } from '../characterMetadata.js';
 import { listEnabledCampaignCharacterPageDefinitions } from '../campaignPlugins.js';
 import { ContentPresenceEntityType, ContentRevelationStates } from '../../../../shared/contentPresence.js';
 import { buildRevelationViewerContext, isPresenceVisibleToContext } from '../../../../shared/narrativeProjection.js';
-import { getContentPresenceStateBySubEntityMap } from '../contentPresenceService.js';
+import { getContentPresenceStateBySubEntityMap, getContentPresenceStateMap } from '../contentPresenceService.js';
 import { CampaignCapabilities } from '../../../../shared/campaignPolicy/capabilities.js';
 
 function text(value: unknown): string | undefined {
@@ -26,7 +26,7 @@ async function textBlocks(blocks: unknown, entityId: string, req: CampaignScoped
   const elevated = req.campaign!.capabilities.has(CampaignCapabilities.NARRATIVE_ELEVATED_VIEW);
   const blockState = elevated ? new Map() : await getContentPresenceStateBySubEntityMap(req.campaign!.campaignId,
     visible.filter((block) => typeof block.id === 'string').map((block) => ({ entityType: ContentPresenceEntityType.WIKI_BLOCK, entityId, subEntityId: block.id as string })));
-  const revelationViewer = buildRevelationViewerContext({ role: req.campaign!.role, canManage: elevated });
+  const revelationViewer = buildRevelationViewerContext({ role: null, canManage: elevated });
   return visible.flatMap((block) => {
     const blockId = typeof block.id === 'string' ? block.id : '';
     const presence = blockState.get(`${ContentPresenceEntityType.WIKI_BLOCK}:${entityId}:${blockId}`) ?? ContentRevelationStates.REVEALED;
@@ -48,13 +48,17 @@ export async function projectCharacterForSheet(req: CampaignScopedRequest, res: 
     select: { id: true, title: true, metadata: true, blocks: true, featuredImageId: true, visibility: true },
   });
   if (!page || !canViewWikiPage(page.visibility, req.campaign!)) { res.status(404).json({ error: 'Character not found' }); return null; }
+  const elevated = req.campaign!.capabilities.has(CampaignCapabilities.NARRATIVE_ELEVATED_VIEW);
+  const revelationViewer = buildRevelationViewerContext({ role: null, canManage: elevated });
+  const pagePresence = elevated ? new Map() : await getContentPresenceStateMap(campaignId, ContentPresenceEntityType.WIKI_PAGE, [page.id]);
+  const pageRevealed = isPresenceVisibleToContext(pagePresence.get(page.id) ?? ContentRevelationStates.REVEALED, revelationViewer);
   const metadata = page.metadata && typeof page.metadata === 'object' && !Array.isArray(page.metadata)
     ? page.metadata as Record<string, unknown> : {};
   const identity = parseCharacterMetadata(metadata);
-  const narrativeBlocks = await textBlocks(page.blocks, page.id, req);
+  const narrativeBlocks = pageRevealed ? await textBlocks(page.blocks, page.id, req) : [];
   const transfer: CharacterTransfer = {
     identity: { name: page.title, title: identity.title ?? undefined, profession: identity.profession ?? undefined },
-    narrative: { description: identity.appearance.summary ?? narrativeBlocks[0], backstory: text(metadata.backstory) ?? narrativeBlocks.slice(1).join('\n\n'), sections: [] },
+    narrative: { description: pageRevealed ? identity.appearance.summary ?? narrativeBlocks[0] : undefined, backstory: pageRevealed ? text(metadata.backstory) ?? narrativeBlocks.slice(1).join('\n\n') : undefined, sections: [] },
     customFields: [],
   };
 
@@ -64,14 +68,14 @@ export async function projectCharacterForSheet(req: CampaignScopedRequest, res: 
     orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
   });
   const accessibleTabs = tabs.filter((tab: any) => canReadCharacterPageTab(tab, access as any, req.campaign!.role));
-  for (const tab of accessibleTabs) {
+  for (const tab of pageRevealed ? accessibleTabs : []) {
     const content = (await textBlocks(tab.blocks, tab.id, req)).join('\n\n');
     if (content) transfer.narrative.sections.push({ title: tab.title, content });
   }
 
-  if (includeCustomFields) {
+  if (includeCustomFields && pageRevealed) {
     const fields = await (prisma as any).characterField.findMany({
-      where: { campaignId, characterPageId: page.id, NOT: { value: null } },
+      where: { campaignId, characterPageId: page.id },
       include: { pageTab: true }, orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
     });
     const providerStates = await (prisma as any).pluginCharacterPageState.findMany({
@@ -88,7 +92,7 @@ export async function projectCharacterForSheet(req: CampaignScopedRequest, res: 
       const key = `${entry.pluginId}:${entry.definition.key}`;
       if (!removedProviders.has(key)) availableProviders.add(key);
     }
-    transfer.customFields = fields.filter((field: any) => field.capabilities?.readable !== false
+    transfer.customFields = fields.filter((field: any) => field.value !== null && field.capabilities?.readable !== false
       && (field.origin !== 'PLUGIN' || availableProviders.has(`${field.pluginId}:${field.sourceKey}`))
       && (!field.pageTabId || accessibleTabs.some((tab: any) => tab.id === field.pageTabId)))
       .map((field: any) => ({ key: field.fieldKey, label: field.label, value: typeof field.value === 'string' ? field.value : JSON.stringify(field.value) }));

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { readdir, rm, stat } from 'node:fs/promises';
@@ -9,14 +9,16 @@ import { PDFDocument } from 'pdf-lib';
 if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
   test('character sheet confirmation integration (set CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL)', { skip: 'requires an isolated migrated test database' }, () => {});
 } else {
-  process.env.DATABASE_PROVIDER = process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL.startsWith('file:') ? 'sqlite' : 'postgresql';
+  const testDatabaseProvider = process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL.startsWith('file:') ? 'sqlite' : 'postgresql';
+  process.env.DATABASE_PROVIDER = testDatabaseProvider;
   process.env.DATABASE_URL = process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL;
   process.env.NODE_ENV = 'test';
   const testUploadsDir = path.join(os.tmpdir(), `esiana-character-import-${randomUUID()}`);
   process.env.UPLOADS_DIR = testUploadsDir;
 
-  const [{ prisma }, { buildCampaignContext }, { createWikiPage }, { exportCharacterSheet }] = await Promise.all([
+  const [{ prisma }, { buildCampaignContext, invalidateCampaignCapabilityOverrideCache }, { createWikiPage, confirmCharacterSheetImport }, { exportCharacterSheet }, { characterFieldRollbackTriggerStatements }] = await Promise.all([
     import('../prisma.js'), import('../campaignScopeContext.js'), import('../../controllers/wikiController.js'), import('../../controllers/characterSheetExportController.js'),
+    import('./rollbackTrigger.js'),
   ]);
   const [{ bootstrapStorageRegistry, initializeActiveStorageProvider }, { deleteCampaignAssetFiles }, sharpModule] = await Promise.all([
     import('../storage/storageRegistry.js'), import('../assetFiles.js'), import('sharp'),
@@ -60,10 +62,26 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     const root = await prisma.wikiPage.create({ data: { campaignId: campaign.id, title: 'Characters', visibility: 'Party', workspace: 'CHARACTERS', metadata: { systemCategoryKey: 'characters' } } });
     t.after(async () => { await deleteCampaignAssetFiles(campaign.id); await prisma.campaign.deleteMany({ where: { campaignOwnerUserId: owner.id } }); await prisma.user.delete({ where: { id: owner.id } }); await rm(testUploadsDir, { recursive: true, force: true }); });
 
+    const missingMarker = mockResponse();
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, `missing-marker-${suffix}`, { title: 'No marker' }), missingMarker as any);
+    assert.equal(missingMarker.statusCode, 400);
+    const ordinaryMarker = mockResponse();
+    await createWikiPage(request(gm, owner.id, root.id, `ordinary-marker-${suffix}`, { title: 'Ordinary marker', characterSheetImport: { mechanics: [] } }), ordinaryMarker as any);
+    assert.equal(ordinaryMarker.statusCode, 400);
+    const missingKey = mockResponse();
+    const missingKeyRequest = request(gm, owner.id, root.id, `missing-key-${suffix}`, { title: 'No key', characterSheetImport: { mechanics: [] } });
+    missingKeyRequest.get = () => undefined;
+    await confirmCharacterSheetImport(missingKeyRequest, missingKey as any);
+    assert.equal(missingKey.statusCode, 400);
+    const nonCharacterParent = await prisma.wikiPage.create({ data: { campaignId: campaign.id, title: 'Places', visibility: 'Party', workspace: 'DEFAULT', metadata: {} } });
+    const incorrectCategory = mockResponse();
+    await confirmCharacterSheetImport(request(gm, owner.id, nonCharacterParent.id, `wrong-category-${suffix}`, { title: 'Wrong category', characterSheetImport: { mechanics: [] } }), incorrectCategory as any);
+    assert.equal(incorrectCategory.statusCode, 400);
+
     const key = `sheet-${suffix}`;
     const body = { title: 'Liora Vale', characterSheetImport: { mechanics: [{ key: 'armor-class', label: 'Armor Class', value: '14' }] } };
     const first = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, key, body), first as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, key, body), first as any);
     assert.equal(first.statusCode, 201, JSON.stringify(first.body));
     const originalId = first.body.page.id;
     assert.equal(await prisma.characterField.count({ where: { campaignId: campaign.id, characterPageId: originalId } }), 1);
@@ -72,8 +90,8 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     const concurrentBody = { title: 'Concurrent import', characterSheetImport: { mechanics: [] } };
     const firstConcurrent = mockResponse(), secondConcurrent = mockResponse();
     await Promise.all([
-      createWikiPage(request(gm, owner.id, root.id, concurrentKey, concurrentBody), firstConcurrent as any),
-      createWikiPage(request(gm, owner.id, root.id, concurrentKey, concurrentBody), secondConcurrent as any),
+      confirmCharacterSheetImport(request(gm, owner.id, root.id, concurrentKey, concurrentBody), firstConcurrent as any),
+      confirmCharacterSheetImport(request(gm, owner.id, root.id, concurrentKey, concurrentBody), secondConcurrent as any),
     ]);
     assert.ok([firstConcurrent.statusCode, secondConcurrent.statusCode].every((code) => code === 200 || code === 201));
     assert.equal(firstConcurrent.body.page.id, secondConcurrent.body.page.id);
@@ -82,14 +100,14 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     const differentHashKey = `different-hash-${suffix}`;
     const differentHashResponses = [mockResponse(), mockResponse()];
     await Promise.all([
-      createWikiPage(request(gm, owner.id, root.id, differentHashKey, { title: 'One concurrent choice', characterSheetImport: { mechanics: [] } }), differentHashResponses[0] as any),
-      createWikiPage(request(gm, owner.id, root.id, differentHashKey, { title: 'Other concurrent choice', characterSheetImport: { mechanics: [] } }), differentHashResponses[1] as any),
+      confirmCharacterSheetImport(request(gm, owner.id, root.id, differentHashKey, { title: 'One concurrent choice', characterSheetImport: { mechanics: [] } }), differentHashResponses[0] as any),
+      confirmCharacterSheetImport(request(gm, owner.id, root.id, differentHashKey, { title: 'Other concurrent choice', characterSheetImport: { mechanics: [] } }), differentHashResponses[1] as any),
     ]);
     assert.deepEqual(differentHashResponses.map((response) => response.statusCode).sort(), [201, 409]);
     assert.equal(await prisma.wikiPage.count({ where: { campaignId: campaign.id, title: { in: ['One concurrent choice', 'Other concurrent choice'] } } }), 1);
 
     const retry = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, key, body), retry as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, key, body), retry as any);
     assert.equal(retry.statusCode, 200);
     assert.equal(retry.body.page.id, originalId);
     assert.equal(await prisma.wikiPage.count({ where: { campaignId: campaign.id, title: 'Liora Vale' } }), 1);
@@ -99,6 +117,43 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     t.after(async () => { await prisma.user.delete({ where: { id: participantUser.id } }); });
     await prisma.campaignMember.create({ data: { campaignId: campaign.id, userId: participantUser.id, role: 'PARTICIPANT' } });
     const participant = await buildCampaignContext({ campaignId: campaign.id, campaignHandle: campaign.handle, campaignOwnerUserId: owner.id, discoverability: 'PRIVATE', allowPlayerChronologyManagement: false, userId: participantUser.id, membershipRole: 'PARTICIPANT', partyId: null });
+
+    await prisma.campaignRoleCapabilityOverride.create({ data: { campaignId: campaign.id, role: 'PARTICIPANT', capability: 'assets.upload', effect: 'REVOKE' } });
+    invalidateCampaignCapabilityOverrideCache(campaign.id);
+    const noUploadParticipant = await buildCampaignContext({ campaignId: campaign.id, campaignHandle: campaign.handle, campaignOwnerUserId: owner.id, discoverability: 'PRIVATE', allowPlayerChronologyManagement: false, userId: participantUser.id, membershipRole: 'PARTICIPANT', partyId: null });
+    const selectedPortraitDenied = mockResponse();
+    await confirmCharacterSheetImport(request(noUploadParticipant, participantUser.id, root.id, `no-upload-${suffix}`, { title: 'Portrait denied', characterSheetImport: { mechanics: [] }, artworkDataUrl: 'data:image/png;base64,AA==' }), selectedPortraitDenied as any);
+    assert.equal(selectedPortraitDenied.statusCode, 403);
+    const artworkOptional = mockResponse();
+    await confirmCharacterSheetImport(request(noUploadParticipant, participantUser.id, root.id, `no-upload-no-art-${suffix}`, { title: 'No portrait required', characterSheetImport: { mechanics: [] } }), artworkOptional as any);
+    assert.equal(artworkOptional.statusCode, 201, JSON.stringify(artworkOptional.body));
+
+    const replayDisclosureKey = `replay-disclosure-${suffix}`;
+    const replayDisclosureBody = { title: 'Replay disclosure character', characterSheetImport: { mechanics: [] }, blocks: [{ id: 'restricted-prose', type: 'text-biography', visibility: 'Party', content: { markdown: 'This replay must redact the hidden prose.' } }] };
+    const replayDisclosureCreate = mockResponse();
+    await confirmCharacterSheetImport(request(participant, participantUser.id, root.id, replayDisclosureKey, replayDisclosureBody), replayDisclosureCreate as any);
+    assert.equal(replayDisclosureCreate.statusCode, 201);
+    await prisma.contentPresenceState.create({ data: { campaignId: campaign.id, entityType: 'wiki_block', entityId: replayDisclosureCreate.body.page.id, subEntityId: 'restricted-prose', state: 'HIDDEN' } });
+    const replayDisclosure = mockResponse();
+    await confirmCharacterSheetImport(request(participant, participantUser.id, root.id, replayDisclosureKey, replayDisclosureBody), replayDisclosure as any);
+    assert.equal(replayDisclosure.statusCode, 200);
+    assert.deepEqual(replayDisclosure.body.page.blocks[0].content, { redacted: true, message: 'This section has not been revealed yet.' });
+    assert.ok(!JSON.stringify(replayDisclosure.body).includes('This replay must redact'));
+
+    const setting = await prisma.systemSetting.findUnique({ where: { id: 'GLOBAL_CONFIG' } });
+    const originalUploadLimit = setting?.maxUploadSizeMb ?? 10;
+    await prisma.systemSetting.upsert({ where: { id: 'GLOBAL_CONFIG' }, create: { id: 'GLOBAL_CONFIG', maxUploadSizeMb: 1 }, update: { maxUploadSizeMb: 1 } });
+    try {
+      const raw = randomBytes(1024 * 1024 * 2);
+      const largePortrait = await sharpModule.default(raw.subarray(0, 1024 * 682 * 3), { raw: { width: 1024, height: 682, channels: 3 } }).png().toBuffer();
+      assert.ok(largePortrait.length > 1024 * 1024 && largePortrait.length < 4 * 1024 * 1024);
+      const sizeDenied = mockResponse();
+      await confirmCharacterSheetImport(request(gm, owner.id, root.id, `small-instance-limit-${suffix}`, { title: 'Over instance cap', characterSheetImport: { mechanics: [] }, artworkDataUrl: `data:image/png;base64,${largePortrait.toString('base64')}` }), sizeDenied as any);
+      assert.equal(sizeDenied.statusCode, 413);
+    } finally {
+      if (setting) await prisma.systemSetting.update({ where: { id: 'GLOBAL_CONFIG' }, data: { maxUploadSizeMb: originalUploadLimit } });
+      else await prisma.systemSetting.deleteMany({ where: { id: 'GLOBAL_CONFIG' } });
+    }
 
     const narrativePage = await prisma.wikiPage.create({ data: {
       campaignId: campaign.id, parentId: root.id, title: 'Narrative visibility fixture', workspace: 'CHARACTERS',
@@ -110,30 +165,43 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
         { id: 'private-block', type: 'text-tiptap', isPrivate: true, content: { markdown: 'Private narrative details.' } },
       ] as any,
     } });
+    await prisma.characterField.create({ data: { campaignId: campaign.id, characterPageId: narrativePage.id, fieldKey: 'private-field', origin: 'CUSTOM', label: 'Private field', fieldType: 'STRING', value: 'Supplementary character detail', capabilities: { readable: true, writable: true, deletable: true } } });
     await prisma.contentPresenceState.create({ data: { campaignId: campaign.id, entityType: 'wiki_block', entityId: narrativePage.id, subEntityId: 'unrevealed-block', state: 'HIDDEN' } });
     async function exportFor(context: any, userId: string) {
       const response: { statusCode: number; body?: unknown; headers: Record<string, string>; status(code: number): any; json(value: unknown): any; setHeader(name: string, value: string): void; send(value: Buffer): void } = {
         statusCode: 200, headers: {}, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; },
         setHeader(name, value) { this.headers[name] = value; }, send(value) { this.body = value; },
       };
-      const req = { ...request(context, userId, root.id, 'narrative-export', {}), params: { pageId: narrativePage.id }, method: 'GET' };
+      const req = { ...request(context, userId, root.id, 'narrative-export', {}), params: { pageId: narrativePage.id }, query: { includeCustomFields: 'true' }, method: 'GET' };
       await exportCharacterSheet(req as any, response as any);
       assert.equal(response.statusCode, 200);
       return PDFDocument.load(response.body as Buffer);
     }
     const participantPdf = await exportFor(participant, participantUser.id);
+    assert.equal(participantPdf.getPages().length, 2);
     assert.equal(participantPdf.getForm().getTextField('character_description').getText(), 'Visible biography paragraph.');
     assert.equal(participantPdf.getForm().getTextField('character_backstory').getText(), undefined);
+    const pageReveal = await prisma.contentPresenceState.create({ data: { campaignId: campaign.id, entityType: 'wiki_page', entityId: narrativePage.id, state: 'HIDDEN' } });
+    const hiddenPagePdf = await exportFor(participant, participantUser.id);
+    assert.equal(hiddenPagePdf.getPages().length, 1);
+    assert.equal(hiddenPagePdf.getForm().getTextField('character_description').getText(), undefined);
+    assert.equal(hiddenPagePdf.getForm().getTextField('character_backstory').getText(), undefined);
+    await prisma.contentPresenceState.update({ where: { id: pageReveal.id }, data: { state: 'DRAFT' } });
+    const scheduledPagePdf = await exportFor(participant, participantUser.id);
+    assert.equal(scheduledPagePdf.getPages().length, 1);
+    assert.equal(scheduledPagePdf.getForm().getTextField('character_description').getText(), undefined);
+    assert.equal(scheduledPagePdf.getForm().getTextField('character_backstory').getText(), undefined);
     const gmPdf = await exportFor(gm, owner.id);
+    assert.equal(gmPdf.getPages().length, 2);
     assert.equal(gmPdf.getForm().getTextField('character_backstory').getText(), 'Hidden until revealed.\n\nRestricted GM notes.\n\nPrivate narrative details.');
 
     const restrictedId = `restricted-${suffix}`;
     const restrictedCreate = mockResponse();
-    await createWikiPage(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), restrictedCreate as any);
+    await confirmCharacterSheetImport(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), restrictedCreate as any);
     assert.equal(restrictedCreate.statusCode, 201, JSON.stringify(restrictedCreate.body));
     await prisma.wikiPage.update({ where: { id: restrictedCreate.body.page.id }, data: { visibility: 'DM_Only' } });
     const deniedReceipt = mockResponse();
-    await createWikiPage(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), deniedReceipt as any);
+    await confirmCharacterSheetImport(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), deniedReceipt as any);
     assert.equal(deniedReceipt.statusCode, 403);
 
     // Force the transaction-local recovery after the initial receipt lookup misses.
@@ -146,7 +214,7 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     };
     try {
       const transactionRecovery = mockResponse();
-      await createWikiPage(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), transactionRecovery as any);
+      await confirmCharacterSheetImport(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), transactionRecovery as any);
       assert.equal(transactionRecovery.statusCode, 403);
     } finally { receiptDelegate.findUnique = originalReceiptFind; }
 
@@ -171,7 +239,7 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     };
     try {
       const uniqueRecovery = mockResponse();
-      await createWikiPage(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), uniqueRecovery as any);
+      await confirmCharacterSheetImport(request(participant, participantUser.id, root.id, restrictedId, { title: 'Restricted receipt recovery', characterSheetImport: { mechanics: [] } }), uniqueRecovery as any);
       assert.equal(uniqueRecovery.statusCode, 403);
     } finally {
       (prisma as any).$transaction = originalTransaction;
@@ -179,28 +247,28 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     }
 
     const conflict = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, key, { ...body, title: 'Different character' }), conflict as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, key, { ...body, title: 'Different character' }), conflict as any);
     assert.equal(conflict.statusCode, 409);
 
     const staleKey = `missing-page-${suffix}`;
     const staleBody = { title: 'Deleted receipt target', characterSheetImport: { mechanics: [] } };
     const staleCreate = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, staleKey, staleBody), staleCreate as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, staleKey, staleBody), staleCreate as any);
     assert.equal(staleCreate.statusCode, 201);
     await prisma.wikiPage.delete({ where: { id: staleCreate.body.page.id } });
     const staleRetry = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, staleKey, staleBody), staleRetry as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, staleKey, staleBody), staleRetry as any);
     assert.equal(staleRetry.statusCode, 410);
     assert.equal(await prisma.assetOperationIdempotency.count({ where: { campaignId: campaign.id, userId: owner.id, operation: 'character_sheet_import.create', key: staleKey } }), 1);
 
     const invalidCharacter = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, `invalid-${suffix}`, { title: ' ', characterSheetImport: { mechanics: [] } }), invalidCharacter as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, `invalid-${suffix}`, { title: ' ', characterSheetImport: { mechanics: [] } }), invalidCharacter as any);
     assert.equal(invalidCharacter.statusCode, 400);
     assert.equal(await prisma.wikiPage.count({ where: { campaignId: campaign.id, title: '' } }), 0);
 
     const assetsBeforeInvalidPortrait = await prisma.asset.count({ where: { campaignId: campaign.id } });
     const invalidPortrait = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, `bad-art-${suffix}`, {
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, `bad-art-${suffix}`, {
       title: 'Artwork failure', characterSheetImport: { mechanics: [] }, artworkDataUrl: 'data:image/jpeg;base64,bm90LWEtanBlZw==',
     }), invalidPortrait as any);
     assert.equal(invalidPortrait.statusCode, 400);
@@ -212,24 +280,49 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     const artworkBody = { title: 'Portrait import', characterSheetImport: { mechanics: [] }, artworkDataUrl };
     const artworkKey = `portrait-${suffix}`;
     const artworkResult = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, artworkKey, artworkBody), artworkResult as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, artworkKey, artworkBody), artworkResult as any);
     assert.equal(artworkResult.statusCode, 201, JSON.stringify(artworkResult.body));
     const featuredAssetId = artworkResult.body.page.featuredImageId;
     assert.ok(featuredAssetId);
     assert.equal((await prisma.asset.findUniqueOrThrow({ where: { id: featuredAssetId } })).uploadedByUserId, owner.id);
     const assetCount = await prisma.asset.count({ where: { campaignId: campaign.id } });
     const artworkRetry = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, artworkKey, artworkBody), artworkRetry as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, artworkKey, artworkBody), artworkRetry as any);
     assert.equal(artworkRetry.statusCode, 200);
     assert.equal(artworkRetry.body.page.featuredImageId, featuredAssetId);
     assert.equal(await prisma.asset.count({ where: { campaignId: campaign.id } }), assetCount);
 
-    const fieldTrigger = `codex_fail_character_field_${suffix.replaceAll('-', '_')}`;
-    const filesBeforeRollback = await storageSnapshot(testUploadsDir);
-    await prisma.$executeRawUnsafe(`CREATE FUNCTION "${fieldTrigger}"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced character field failure'; END; $$`);
-    await prisma.$executeRawUnsafe(`CREATE TRIGGER "${fieldTrigger}" BEFORE INSERT ON "CharacterField" FOR EACH ROW EXECUTE FUNCTION "${fieldTrigger}"()`);
+    const interruptedKey = `sync-interrupt-${suffix}`;
+    const interruptedBody = { title: 'Recoverable sync import', characterSheetImport: { mechanics: [] }, blocks: [{ type: 'text-tiptap', content: { markdown: 'A recoverable narrative.' } }] };
+    const searchDelegate = prisma.searchIndexDocument as any;
+    const originalSearchUpsert = searchDelegate.upsert;
+    let failSearchOnce = true;
+    searchDelegate.upsert = function (...args: any[]) {
+      if (failSearchOnce) { failSearchOnce = false; return Promise.reject(new Error('injected post-commit search failure')); }
+      return originalSearchUpsert.apply(this, args);
+    };
+    let interruptedPageId: string | undefined;
     try {
-      await assert.rejects(createWikiPage(request(gm, owner.id, root.id, `field-rollback-${suffix}`, {
+      const interrupted = mockResponse();
+      await confirmCharacterSheetImport(request(gm, owner.id, root.id, interruptedKey, interruptedBody), interrupted as any);
+      assert.equal(interrupted.statusCode, 503);
+      const receipt = await prisma.assetOperationIdempotency.findUniqueOrThrow({ where: { campaignId_userId_operation_key: { campaignId: campaign.id, userId: owner.id, operation: 'character_sheet_import.create', key: interruptedKey } } });
+      interruptedPageId = receipt.resourceId;
+      assert.ok(await prisma.wikiPage.findUnique({ where: { id: interruptedPageId } }));
+      const recovered = mockResponse();
+      await confirmCharacterSheetImport(request(gm, owner.id, root.id, interruptedKey, interruptedBody), recovered as any);
+      assert.equal(recovered.statusCode, 200);
+      assert.equal(recovered.body.page.id, interruptedPageId);
+      assert.equal(await prisma.wikiPage.count({ where: { campaignId: campaign.id, title: 'Recoverable sync import' } }), 1);
+      assert.ok(await prisma.searchIndexDocument.findFirst({ where: { campaignId: campaign.id, sourceId: interruptedPageId } }));
+    } finally { searchDelegate.upsert = originalSearchUpsert; }
+
+    const fieldTrigger = `codex_fail_character_field_${suffix.replaceAll('-', '_')}`;
+    const triggerSql = characterFieldRollbackTriggerStatements(testDatabaseProvider, fieldTrigger);
+    const filesBeforeRollback = await storageSnapshot(testUploadsDir);
+    try {
+      for (const statement of triggerSql.create) await prisma.$executeRawUnsafe(statement);
+      await assert.rejects(confirmCharacterSheetImport(request(gm, owner.id, root.id, `field-rollback-${suffix}`, {
         title: 'Portrait and field rollback', artworkDataUrl,
         characterSheetImport: { mechanics: [{ key: 'armor-class', label: 'Armor Class', value: '14' }] },
       }), mockResponse() as any));
@@ -237,19 +330,18 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
       assert.equal(await prisma.asset.count({ where: { campaignId: campaign.id } }), assetCount);
       assert.deepEqual(await storageSnapshot(testUploadsDir), filesBeforeRollback);
     } finally {
-      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${fieldTrigger}" ON "CharacterField"`);
-      await prisma.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${fieldTrigger}"()`);
+      for (const statement of triggerSql.drop) await prisma.$executeRawUnsafe(statement);
     }
 
     const inlinePng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL6aQAAAABJRU5ErkJggg==';
     const inlineKey = `inline-${suffix}`;
     const inlineBody = { title: 'Inline image import', blocks: [{ type: 'text-tiptap', content: { markdown: `![portrait](data:image/png;base64,${inlinePng})` } }], characterSheetImport: { mechanics: [] } };
     const inlineCreate = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, inlineKey, inlineBody), inlineCreate as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, inlineKey, inlineBody), inlineCreate as any);
     assert.equal(inlineCreate.statusCode, 201, JSON.stringify(inlineCreate.body));
     const inlineAssetCount = await prisma.asset.count({ where: { campaignId: campaign.id } });
     const inlineReplay = mockResponse();
-    await createWikiPage(request(gm, owner.id, root.id, inlineKey, inlineBody), inlineReplay as any);
+    await confirmCharacterSheetImport(request(gm, owner.id, root.id, inlineKey, inlineBody), inlineReplay as any);
     assert.equal(inlineReplay.statusCode, 200);
     assert.equal(inlineReplay.body.page.id, inlineCreate.body.page.id);
     assert.equal(await prisma.asset.count({ where: { campaignId: campaign.id } }), inlineAssetCount);
@@ -257,14 +349,14 @@ if (!process.env.CHARACTER_SHEET_IMPORT_TEST_DATABASE_URL) {
     await prisma.campaignMember.update({ where: { userId_campaignId: { campaignId: campaign.id, userId: participantUser.id } }, data: { role: 'OBSERVER' } });
     const denied = await buildCampaignContext({ campaignId: campaign.id, campaignHandle: campaign.handle, campaignOwnerUserId: owner.id, discoverability: 'PRIVATE', allowPlayerChronologyManagement: false, userId: participantUser.id, membershipRole: 'OBSERVER', partyId: null });
     const permissionChanged = mockResponse();
-    await createWikiPage(request(denied, participantUser.id, root.id, `revoked-${suffix}`, { title: 'Previewed before access changed', characterSheetImport: { mechanics: [] } }), permissionChanged as any);
+    await confirmCharacterSheetImport(request(denied, participantUser.id, root.id, `revoked-${suffix}`, { title: 'Previewed before access changed', characterSheetImport: { mechanics: [] } }), permissionChanged as any);
     assert.equal(permissionChanged.statusCode, 403);
     assert.equal(await prisma.wikiPage.count({ where: { campaignId: campaign.id, title: 'Previewed before access changed' } }), 0);
 
     const foreign = await prisma.campaign.create({ data: { name: 'Other campaign', handle: `other-${suffix}`, campaignOwnerUserId: owner.id } });
     const foreignContext = await buildCampaignContext({ campaignId: foreign.id, campaignHandle: foreign.handle, campaignOwnerUserId: owner.id, discoverability: 'PRIVATE', allowPlayerChronologyManagement: false, userId: owner.id, membershipRole: 'GAMEMASTER', partyId: null });
     const crossCampaign = mockResponse();
-    await createWikiPage(request(foreignContext, owner.id, root.id, `foreign-${suffix}`, { title: 'Cross campaign', characterSheetImport: { mechanics: [] } }), crossCampaign as any);
+    await confirmCharacterSheetImport(request(foreignContext, owner.id, root.id, `foreign-${suffix}`, { title: 'Cross campaign', characterSheetImport: { mechanics: [] } }), crossCampaign as any);
     assert.equal(crossCampaign.statusCode, 404);
   });
 }

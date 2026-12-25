@@ -61,6 +61,17 @@ test('custom fields are optional and unsupported narrative values are reported',
   assert.ok(result.warnings.some((warning) => warning.includes('narrative section')));
 });
 
+test('supplementary placeholders do not produce truncation warnings and punctuation is supported', async () => {
+  const transfer: CharacterTransfer = { ...minimal, customFields: [
+    { key: 'blank', label: 'Empty “origin”', value: '' },
+    { key: 'long', label: 'Notes', value: 'x'.repeat(421) },
+    { key: 'punctuation', label: 'Quote', value: '· … —' },
+  ] };
+  const result = await populateCharacterSheet(await createOriginalDnd5eTemplate(), transfer, dnd5eReferenceAdapter, esianaDnd5eTemplate);
+  assert.equal(result.warnings.filter((warning) => warning.includes('was shortened')).length, 1);
+  assert.ok(!result.warnings.some((warning) => warning.includes('outside the bundled Latin font subset')));
+});
+
 test('output is a valid PDF and an accessible portrait is embedded', async () => {
   // A tiny valid PNG fixture, independent of external files.
   const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/S5sAAAAASUVORK5CYII=', 'base64'));

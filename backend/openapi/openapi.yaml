@@ -27946,6 +27946,8 @@ paths:
           description: Idempotency key was reused with different reviewed content
         "410":
           description: Previously created character no longer exists
+        "503":
+          description: Character transaction committed but derived wiki synchronization is incomplete; retry with the same Idempotency-Key
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":

@@ -22,8 +22,15 @@ async function replaceDraftsForScope(
 ): Promise<number> {
   await tx.entityRelation.deleteMany({ where: { campaignId, ...deleteWhere } });
   if (drafts.length === 0) return 0;
+  const uniqueDrafts = new Map<string, ReturnType<typeof draftsToCreateManyData>[number]>();
+  for (const draft of draftsToCreateManyData(campaignId, drafts)) {
+    uniqueDrafts.set(`${draft.sourceDomain}\u0000${draft.sourceRecordKey}`, draft);
+  }
+  const data = [...uniqueDrafts.values()];
+  const databaseProvider = process.env.DATABASE_PROVIDER ?? (process.env.DATABASE_URL?.startsWith('file:') ? 'sqlite' : 'postgresql');
   const result = await tx.entityRelation.createMany({
-    data: draftsToCreateManyData(campaignId, drafts),
+    data,
+    ...(databaseProvider === 'sqlite' ? {} : { skipDuplicates: true }),
   });
   return result.count;
 }

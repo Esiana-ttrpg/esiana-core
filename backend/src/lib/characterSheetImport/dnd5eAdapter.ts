@@ -29,6 +29,7 @@ export const dnd5eImportAdapter: CharacterSheetImportAdapter = {
     const selected = new Map<keyof typeof aliases, string>();
     const conflicts = new Set<typeof mapped[number]>();
     for (const key of Object.keys(aliases) as Array<keyof typeof aliases>) {
+      if (key === 'appearance') continue;
       const candidates = mapped.filter((field) => semantic(field.id) === key);
       if (candidates.length) {
         selected.set(key, candidates[0].value);
