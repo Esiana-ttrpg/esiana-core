@@ -197,8 +197,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/ssrf-guard
       '@fontsource/noto-sans':
-        specifier: ^5.3.1
-        version: 5.3.1
+        specifier: ^6.0.0
+        version: 6.0.0
       '@pdf-lib/fontkit':
         specifier: ^1.1.1
         version: 1.1.1
@@ -720,8 +720,8 @@ packages:
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
 
-  '@fontsource/noto-sans@5.3.1':
-    resolution: {integrity: sha512-jCGTbYXOPiAZJXQdxQU9DXhjBxLyfd4htSC8rcy0S7KQg0jsHQ7XfCasA4Uoth4ehDe4r+dhSpFb+Jy7ZRoohA==}
+  '@fontsource/noto-sans@6.0.0':
+    resolution: {integrity: sha512-GQIUNMLKGxMXnGtRVtYgpuaE7rkDj4YhrEQUqUgmZT4k5lMZ/r3O6IxaXJ4YXkFDtTbbEiOoGw4ajhDAYlA0CQ==}
 
   '@hello-pangea/dnd@18.0.1':
     resolution: {integrity: sha512-xojVWG8s/TGrKT1fC8K2tIWeejJYTAeJuj36zM//yEm/ZrnZUSFGS15BpO+jGZT1ybWvyXmeDJwPYb4dhWlbZQ==}
@@ -4029,7 +4029,7 @@ snapshots:
   '@floating-ui/utils@0.2.12':
     optional: true
 
-  '@fontsource/noto-sans@5.3.1': {}
+  '@fontsource/noto-sans@6.0.0': {}
 
   '@hello-pangea/dnd@18.0.1(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
